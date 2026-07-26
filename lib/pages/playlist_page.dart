@@ -334,7 +334,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
               ...customPlaylists.map((playlist) => Material(
                     color: Colors.transparent,
                     child: ListTile(
-                      leading: playlist.artworkPath != null
+                      leading: playlist.artworkPath != null && playlist.artworkPath!.isNotEmpty
                           ? Container(
                               width: 48,
                               height: 48,
@@ -522,8 +522,14 @@ class _PlaylistPageState extends State<PlaylistPage> {
     required String currentTitle,
     required String currentArtist,
   }) async {
+    final rawArtist = currentArtist.trim();
+    final lowerArtist = rawArtist.toLowerCase();
+    final isGenericArtist = lowerArtist == 'unknown artist' ||
+        lowerArtist == 'untitled artist' ||
+        lowerArtist == 'unknown' ||
+        lowerArtist == 'untitled';
     final titleController = TextEditingController(text: currentTitle);
-    final artistController = TextEditingController(text: currentArtist);
+    final artistController = TextEditingController(text: isGenericArtist ? '' : rawArtist);
     Future<List<MetadataResult>>? futureResults;
     final Map<String, Future<Uint8List?>> _artPreviewCache = {};
 
@@ -604,21 +610,21 @@ class _PlaylistPageState extends State<PlaylistPage> {
           }
 
           final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-          return SafeArea(
-            top: false,
-            child: AnimatedPadding(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              padding: EdgeInsets.only(bottom: bottomInset),
-              child: FractionallySizedBox(
-                heightFactor: 0.88,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF151518),
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(24)),
-                  ),
-                  child: Column(
+          final bottomPadding = MediaQuery.of(context).padding.bottom;
+          return AnimatedPadding(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: FractionallySizedBox(
+              heightFactor: 0.88,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF151518),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                padding: EdgeInsets.only(bottom: bottomPadding),
+                child: Column(
                     children: [
                       const SizedBox(height: 10),
                       Container(
@@ -787,7 +793,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
                   ),
                 ),
               ),
-            ),
           );
         },
       ),
@@ -810,18 +815,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
         song: cachedSong,
         accentColor: accentColor,
         options: [
-          SongMenuOption(
-            icon: audioService.isFileLiked(file.path)
-                ? Icons.favorite
-                : Icons.favorite_border,
-            title: audioService.isFileLiked(file.path)
-                ? 'Remove from Liked Songs'
-                : 'Add to Liked Songs',
-            color: Colors.deepPurple.shade200,
-            onTap: () {
-              audioService.toggleLikeFile(file.path);
-            },
-          ),
           SongMenuOption(
             icon: Icons.playlist_add_rounded,
             title: 'Add to playlist',
@@ -1125,7 +1118,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                     fit: StackFit.expand,
                     children: [
                       // Artwork or icon background
-                      if (customPlaylist?.artworkPath != null)
+                      if (customPlaylist?.artworkPath != null && customPlaylist!.artworkPath!.isNotEmpty)
                         Image.file(
                           File(customPlaylist!.artworkPath!),
                           fit: BoxFit.cover,
@@ -1390,7 +1383,25 @@ class _PlaylistPageState extends State<PlaylistPage> {
       builder: (ctx) => SongMenuSheet(
         song: menuSong,
         accentColor: accentColor,
+        showLikeButton: false,
+        onPlayTap: () async {
+          final audioService = context.read<AudioPlayerService>();
+          await audioService.playPlaylist(playlist.id);
+        },
         options: [
+          SongMenuOption(
+            icon: Icons.queue_music_rounded,
+            title: 'Add to queue',
+            color: accentColor,
+            onTap: () async {
+              final audioService = context.read<AudioPlayerService>();
+              final songs = audioService.getPlaylistSongs(playlist.id);
+              final songList = songs.map((f) => audioService.getSongFromFile(f)).toList();
+              if (songList.isNotEmpty) {
+                await audioService.addSongsToQueue(songList);
+              }
+            },
+          ),
           SongMenuOption(
             icon: Icons.edit_rounded,
             title: 'Edit playlist',
@@ -1413,45 +1424,43 @@ class _PlaylistPageState extends State<PlaylistPage> {
   }
 
   Future<void> _showEditPlaylistDialog(CustomPlaylist playlist) async {
-    final result = await showModalBottomSheet<Map<String, dynamic>>(
+    final audioService = context.read<AudioPlayerService>();
+    debugPrint('_showEditPlaylistDialog: called for ${playlist.name}, artworkPath=${playlist.artworkPath}');
+    
+    showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
       backgroundColor: Colors.transparent,
-      builder: (context) {
+      builder: (ctx) {
         return CreatePlaylistDialog(
           initialName: playlist.name,
           initialArtworkPath: playlist.artworkPath,
           initialColor: playlist.artworkColor is int ? playlist.artworkColor : null,
           titleText: 'Edit Playlist',
           actionText: 'Save',
+          onSubmit: (name, artworkPath, clearArtwork, color) async {
+            debugPrint('_showEditPlaylistDialog onSubmit: name=$name, artworkPath=$artworkPath, clearArtwork=$clearArtwork');
+            await audioService.updateCustomPlaylist(
+              playlist.id,
+              name: name,
+              artworkPath: artworkPath,
+              clearArtwork: clearArtwork,
+              artworkColor: color,
+            );
+            debugPrint('_showEditPlaylistDialog: after update, artworkPath=${audioService.getCustomPlaylist(playlist.id)?.artworkPath}');
+            if (mounted) {
+              setState(() {});
+              VoxelToast.show(
+                context,
+                'Playlist updated',
+                icon: Icons.check_rounded,
+              );
+            }
+          },
         );
       },
     );
-
-    if (result != null) {
-      final audioService = context.read<AudioPlayerService>();
-      await audioService.updateCustomPlaylist(
-        playlist.id,
-        name: result['name'] as String?,
-        artworkPath: result['artworkPath'] as String?,
-        artworkColor: result['color'] as int?,
-      );
-
-      // Update dominant color if provided
-      if (result['artworkPath'] != null) {
-        // No color extraction needed
-      }
-
-      if (mounted) {
-        setState(() {});
-        VoxelToast.show(
-          context,
-          'Playlist updated',
-          icon: Icons.check_rounded,
-        );
-      }
-    }
   }
 
   Future<void> _showDeletePlaylistDialog(CustomPlaylist playlist) async {

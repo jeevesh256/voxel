@@ -44,6 +44,7 @@ class CustomPlaylist {
   CustomPlaylist copyWith({
     String? name,
     String? artworkPath,
+    bool clearArtwork = false,
     int? artworkColor,
     List<String>? songPaths,
     DateTime? modifiedAt,
@@ -51,7 +52,7 @@ class CustomPlaylist {
     return CustomPlaylist(
       id: id,
       name: name ?? this.name,
-      artworkPath: artworkPath ?? this.artworkPath,
+      artworkPath: clearArtwork ? null : (artworkPath ?? this.artworkPath),
       artworkColor: artworkColor ?? this.artworkColor,
       songPaths: songPaths ?? this.songPaths,
       createdAt: createdAt,

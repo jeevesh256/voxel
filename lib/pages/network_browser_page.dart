@@ -123,22 +123,28 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
     });
 
     try {
+      final metadataCache = SongMetadataCache();
+      await metadataCache.initialize();
+
       if (widget.upnpDevice != null) {
         final currentId = _upnpIdStack.last;
         final rawItems = await UpnpService.browse(widget.upnpDevice!.controlUrl, currentId);
         if (mounted) {
           setState(() {
             _items = rawItems
-                .map((i) => BrowserItem(
-                      id: i.id,
-                      name: i.title,
-                      isDirectory: i.isContainer,
-                      streamUrl: i.streamUrl,
-                      artist: i.artist,
-                      album: i.album,
-                      artworkUrl: i.artworkUrl,
-                      type: i.type,
-                    ))
+                .map((i) {
+                  final cached = i.streamUrl != null ? metadataCache.getMetadata(i.streamUrl!) : null;
+                  return BrowserItem(
+                    id: i.id,
+                    name: cached?['title'] ?? i.title,
+                    isDirectory: i.isContainer,
+                    streamUrl: i.streamUrl,
+                    artist: cached?['artist'] ?? i.artist,
+                    album: cached?['album'] ?? i.album,
+                    artworkUrl: cached?['albumArt'] ?? i.artworkUrl,
+                    type: i.type,
+                  );
+                })
                 .toList();
             _isLoading = false;
           });
@@ -149,12 +155,18 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
         if (mounted) {
           setState(() {
             _items = rawItems
-                .map((i) => BrowserItem(
-                      id: i.path,
-                      name: i.name,
-                      isDirectory: i.isDirectory,
-                      streamUrl: i.streamUrl,
-                    ))
+                .map((i) {
+                  final cached = i.streamUrl != null ? metadataCache.getMetadata(i.streamUrl!) : null;
+                  return BrowserItem(
+                    id: i.path,
+                    name: cached?['title'] ?? i.name,
+                    isDirectory: i.isDirectory,
+                    streamUrl: i.streamUrl,
+                    artist: cached?['artist'],
+                    album: cached?['album'],
+                    artworkUrl: cached?['albumArt'],
+                  );
+                })
                 .toList();
             _isLoading = false;
           });
@@ -171,16 +183,20 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
         if (mounted) {
           setState(() {
             _items = rawItems
-                .map((i) => BrowserItem(
-                      id: i.id,
-                      name: i.name,
-                      isDirectory: i.isDirectory,
-                      streamUrl: i.streamUrl.isNotEmpty ? i.streamUrl : null,
-                      artist: i.artist,
-                      album: i.album,
-                      artworkUrl: i.artworkUrl,
-                      type: i.type,
-                    ))
+                .map((i) {
+                  final url = i.streamUrl.isNotEmpty ? i.streamUrl : null;
+                  final cached = url != null ? metadataCache.getMetadata(url) : null;
+                  return BrowserItem(
+                    id: i.id,
+                    name: cached?['title'] ?? i.name,
+                    isDirectory: i.isDirectory,
+                    streamUrl: url,
+                    artist: cached?['artist'] ?? i.artist,
+                    album: cached?['album'] ?? i.album,
+                    artworkUrl: cached?['albumArt'] ?? i.artworkUrl,
+                    type: i.type,
+                  );
+                })
                 .toList();
             _isLoading = false;
           });
@@ -280,15 +296,23 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
 
     for (final track in tracks) {
       if (track.streamUrl == null) continue;
+      final cachedMeta = metadataCache.getMetadata(track.streamUrl!);
+      final rawArtist = track.artist;
+      final validArtist = (rawArtist != null && rawArtist.trim().isNotEmpty && rawArtist != 'Video file')
+          ? rawArtist.trim()
+          : (widget.upnpDevice?.friendlyName ?? widget.webdavConfig?.name ?? widget.jellyfinConfig?.name ?? 'Network Server');
+
       final virtualSong = Song(
         id: track.streamUrl!,
         filePath: track.streamUrl!,
-        title: track.name.replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac|mp4|mkv|avi|mov|webm)$', caseSensitive: false), ''),
-        artist: track.artist ?? widget.upnpDevice?.friendlyName ?? widget.webdavConfig?.name ?? widget.jellyfinConfig?.name ?? 'Network Server',
-        album: track.album ?? _currentFolderName,
-        albumArt: track.artworkUrl ?? '',
+        title: cachedMeta?['title'] ?? track.name.replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac|mp4|mkv|avi|mov|webm)$', caseSensitive: false), ''),
+        artist: cachedMeta?['artist'] ?? validArtist,
+        album: cachedMeta?['album'] ?? track.album ?? _currentFolderName,
+        albumArt: cachedMeta?['albumArt'] ?? track.artworkUrl ?? '',
       );
-      await metadataCache.saveMetadata(virtualSong);
+      if (cachedMeta == null) {
+        await metadataCache.saveMetadata(virtualSong);
+      }
     }
 
     final selectedFile = File(item.streamUrl!);
@@ -349,19 +373,23 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
 
     final audioService = context.read<AudioPlayerService>();
 
+    final metadataCache = SongMetadataCache();
+    await metadataCache.initialize();
+    final cached = metadataCache.getMetadata(item.streamUrl!);
+
     final virtualSong = Song(
       id: item.streamUrl!,
       filePath: item.streamUrl!,
-      title: item.name.replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac)$', caseSensitive: false), ''),
-      artist: item.artist ?? widget.upnpDevice?.friendlyName ?? widget.webdavConfig?.name ?? widget.jellyfinConfig?.name ?? 'Network Server',
-      album: item.album ?? _currentFolderName,
-      albumArt: item.artworkUrl ?? '',
+      title: cached?['title'] ?? item.name.replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac|mp4|mkv|avi|mov|webm)$', caseSensitive: false), ''),
+      artist: cached?['artist'] ?? (item.artist ?? widget.upnpDevice?.friendlyName ?? widget.webdavConfig?.name ?? widget.jellyfinConfig?.name ?? 'Network Server'),
+      album: cached?['album'] ?? item.album ?? _currentFolderName,
+      albumArt: cached?['albumArt'] ?? item.artworkUrl ?? '',
     );
 
-    // Save metadata immediately so liking and playlist displays show correct titles
-    final metadataCache = SongMetadataCache();
-    await metadataCache.initialize();
-    await metadataCache.saveMetadata(virtualSong);
+    // Only save initial metadata if not already cached
+    if (cached == null) {
+      await metadataCache.saveMetadata(virtualSong);
+    }
 
     if (!mounted) return;
 
@@ -392,12 +420,15 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
             icon: Icons.edit_note_rounded,
             title: 'Edit metadata',
             onTap: () async {
-              await EditMetadataSheet.show(
+              final result = await EditMetadataSheet.show(
                 context,
                 virtualSong,
                 File(virtualSong.filePath),
                 Theme.of(context).colorScheme.primary,
               );
+              if (result != null) {
+                await audioService.refreshCurrentMetadata();
+              }
               if (mounted) {
                 _loadCurrentDirectory();
               }
@@ -651,11 +682,14 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('New Playlist'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'My Playlist Name',
+        content: Material(
+          color: Colors.transparent,
+          child: TextField(
+            controller: controller,
+            autofocus: false,
+            decoration: const InputDecoration(
+              hintText: 'My Playlist Name',
+            ),
           ),
         ),
         actions: [
@@ -749,48 +783,85 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
                                         ? '${widget.webdavConfig!.id}_${_webdavUrlStack.isNotEmpty ? _webdavUrlStack.last : ""}'
                                         : '${widget.jellyfinConfig!.id}_${_jellyfinIdStack.isNotEmpty ? _jellyfinIdStack.last : ""}';
                                 final isPinned = settings.pinnedFolders.any((f) => f.id == folderId);
-                                  return IconButton(
-                                    icon: Icon(
-                                      isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                                      color: Colors.white,
+                                return Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (isPinned)
+                                      IconButton(
+                                        icon: const Icon(Icons.edit_rounded, color: Colors.white),
+                                        tooltip: 'Edit Pinned Folder Artwork',
+                                        onPressed: () async {
+                                           final pinned = settings.pinnedFolders.firstWhere((f) => f.id == folderId);
+                                           showModalBottomSheet(
+                                             context: context,
+                                             isScrollControlled: true,
+                                             backgroundColor: Colors.transparent,
+                                             builder: (context) => CreatePlaylistDialog(
+                                               initialName: pinned.name,
+                                               initialArtworkPath: pinned.artworkPath,
+                                               initialColor: pinned.artworkColor,
+                                               titleText: 'Edit Pinned Folder',
+                                               actionText: 'Save',
+                                               onSubmit: (name, artworkPath, clearArtwork, color) async {
+                                                 await settings.updatePinnedNetworkFolder(
+                                                   folderId,
+                                                   name: name,
+                                                   artworkPath: artworkPath,
+                                                   clearArtwork: clearArtwork,
+                                                   artworkColor: color,
+                                                 );
+                                                 if (mounted) {
+                                                   VoxelToast.show(context, 'Pinned folder updated', icon: Icons.check_rounded);
+                                                 }
+                                               },
+                                             ),
+                                           );
+                                        },
+                                      ),
+                                    IconButton(
+                                      icon: Icon(
+                                        isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                                        color: Colors.white,
+                                      ),
+                                      tooltip: isPinned ? 'Unpin Folder' : 'Pin Folder',
+                                      onPressed: () async {
+                                        if (isPinned) {
+                                          await settings.unpinNetworkFolder(folderId);
+                                          if (mounted) {
+                                            VoxelToast.show(context, 'Folder unpinned from Library');
+                                          }
+                                        } else {
+                                          final randColor = kPlaylistColors[math.Random().nextInt(kPlaylistColors.length)];
+                                          final folder = PinnedNetworkFolder(
+                                            id: folderId,
+                                            name: _currentFolderName,
+                                            type: widget.upnpDevice != null
+                                                ? 'upnp'
+                                                : widget.webdavConfig != null
+                                                    ? 'webdav'
+                                                    : 'jellyfin',
+                                            serverId: widget.upnpDevice?.location ??
+                                                widget.webdavConfig?.id ??
+                                                widget.jellyfinConfig!.id,
+                                            serverName: widget.upnpDevice?.friendlyName ??
+                                                widget.webdavConfig?.name ??
+                                                widget.jellyfinConfig!.name,
+                                            path: widget.upnpDevice != null
+                                                ? _upnpIdStack.last
+                                                : widget.webdavConfig != null
+                                                    ? _webdavUrlStack.last
+                                                    : _jellyfinIdStack.last,
+                                            controlUrl: widget.upnpDevice?.controlUrl,
+                                            artworkColor: randColor.value,
+                                          );
+                                          await settings.pinNetworkFolder(folder);
+                                          if (mounted) {
+                                            VoxelToast.show(context, 'Folder pinned to Library');
+                                          }
+                                        }
+                                      },
                                     ),
-                                  tooltip: isPinned ? 'Unpin Folder' : 'Pin Folder',
-                                  onPressed: () async {
-                                    if (isPinned) {
-                                      await settings.unpinNetworkFolder(folderId);
-                                      if (mounted) {
-                                        VoxelToast.show(context, 'Folder unpinned from Library');
-                                      }
-                                    } else {
-                                      final randColor = kPlaylistColors[math.Random().nextInt(kPlaylistColors.length)];
-                                      final folder = PinnedNetworkFolder(
-                                        id: folderId,
-                                        name: _currentFolderName,
-                                        type: widget.upnpDevice != null
-                                            ? 'upnp'
-                                            : widget.webdavConfig != null
-                                                ? 'webdav'
-                                                : 'jellyfin',
-                                        serverId: widget.upnpDevice?.location ??
-                                            widget.webdavConfig?.id ??
-                                            widget.jellyfinConfig!.id,
-                                        serverName: widget.upnpDevice?.friendlyName ??
-                                            widget.webdavConfig?.name ??
-                                            widget.jellyfinConfig!.name,
-                                        path: widget.upnpDevice != null
-                                            ? _upnpIdStack.last
-                                            : widget.webdavConfig != null
-                                                ? _webdavUrlStack.last
-                                                : _jellyfinIdStack.last,
-                                        controlUrl: widget.upnpDevice?.controlUrl,
-                                        artworkColor: randColor.value,
-                                      );
-                                      await settings.pinNetworkFolder(folder);
-                                      if (mounted) {
-                                        VoxelToast.show(context, 'Folder pinned to Library');
-                                      }
-                                    }
-                                  },
+                                  ],
                                 );
                               },
                             ),
@@ -805,10 +876,12 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
                     switchOutCurve: Curves.easeInCubic,
                     child: _isLoading
                         ? Center(
+                            key: const ValueKey('loading'),
                             child: CircularProgressIndicator(color: scheme.primary),
                           )
                         : _error != null
                             ? Center(
+                                key: const ValueKey('error'),
                                 child: Padding(
                                   padding: const EdgeInsets.fromLTRB(32, 0, 32, 80),
                                   child: Column(
@@ -1165,19 +1238,11 @@ class _NetworkBrowserTile extends StatelessWidget {
 
     if (isImage) {
       if (item.artworkUrl != null && item.artworkUrl!.isNotEmpty) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(5),
-          child: SizedBox(
-            width: 50,
-            height: 50,
-            child: Image.network(
-              item.artworkUrl!,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Container(
-                color: scheme.surfaceContainerHighest,
-                child: Icon(Icons.image_rounded, color: scheme.onSurfaceVariant, size: 24),
-              ),
-            ),
+        return _buildArtworkImage(
+          item.artworkUrl!,
+          Container(
+            color: scheme.surfaceContainerHighest,
+            child: Icon(Icons.image_rounded, color: scheme.onSurfaceVariant, size: 24),
           ),
         );
       }
@@ -1195,19 +1260,11 @@ class _NetworkBrowserTile extends StatelessWidget {
 
     if (isVideo) {
       if (item.artworkUrl != null && item.artworkUrl!.isNotEmpty) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(5),
-          child: SizedBox(
-            width: 50,
-            height: 50,
-            child: Image.network(
-              item.artworkUrl!,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Container(
-                color: scheme.surfaceContainerHighest,
-                child: Icon(Icons.movie_creation_outlined, color: scheme.onSurfaceVariant, size: 24),
-              ),
-            ),
+        return _buildArtworkImage(
+          item.artworkUrl!,
+          Container(
+            color: scheme.surfaceContainerHighest,
+            child: Icon(Icons.movie_creation_outlined, color: scheme.onSurfaceVariant, size: 24),
           ),
         );
       }
@@ -1224,22 +1281,14 @@ class _NetworkBrowserTile extends StatelessWidget {
     }
 
     if (item.artworkUrl != null && item.artworkUrl!.isNotEmpty) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(5),
-        child: SizedBox(
-          width: 50,
-          height: 50,
-          child: Image.network(
-            item.artworkUrl!,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => Container(
-              color: scheme.primary.withOpacity(0.12),
-              child: Icon(
-                isPlaying ? Icons.play_arrow_rounded : Icons.music_note_rounded,
-                color: scheme.primary,
-                size: 24,
-              ),
-            ),
+      return _buildArtworkImage(
+        item.artworkUrl!,
+        Container(
+          color: scheme.primary.withOpacity(0.12),
+          child: Icon(
+            isPlaying ? Icons.play_arrow_rounded : Icons.music_note_rounded,
+            color: scheme.primary,
+            size: 24,
           ),
         ),
       );
@@ -1264,14 +1313,36 @@ class _NetworkBrowserTile extends StatelessWidget {
   }
 
 
+  Widget _buildArtworkImage(String url, Widget fallback) {
+    final isRemote = url.startsWith('http://') || url.startsWith('https://');
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(5),
+      child: SizedBox(
+        width: 50,
+        height: 50,
+        child: isRemote
+            ? Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => fallback,
+              )
+            : Image.file(
+                File(url),
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => fallback,
+              ),
+      ),
+    );
+  }
+
   Widget? _buildSubtitle(ColorScheme scheme) {
     if (item.isDirectory) return null;
+    final String subtitleText = (item.artist != null && item.artist!.trim().isNotEmpty && item.artist != 'Video file')
+        ? item.artist!
+        : (isImage ? 'Image file' : (isVideo ? 'Video file' : 'Streamable audio'));
+
     return Text(
-      isImage
-          ? 'Image file'
-          : isVideo
-              ? 'Video file'
-              : item.artist ?? 'Streamable audio',
+      subtitleText,
       style: TextStyle(
         fontSize: 12,
         color: isImage

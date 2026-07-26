@@ -367,7 +367,6 @@ class _MusicAppState extends State<MusicApp> {
   @override
   void initState() {
     super.initState();
-    _backChannel.setMethodCallHandler(_handleBackChannel);
     _selectedIndex = widget.initialIndex;
     _navigatorObservers = List.generate(
       _navigatorKeys.length,
@@ -406,92 +405,50 @@ class _MusicAppState extends State<MusicApp> {
     super.dispose();
   }
 
-  Future<dynamic> _handleBackChannel(MethodCall call) async {
-    if (call.method == 'onBackPressed') {
-      return await _handleBackGesture();
-    }
-    return false;
-  }
+  void _handleBackGestureSync() {
+    // 1. Close miniplayer if expanded
+    if (_overlayKey.currentState?.handleBack() ?? false) return;
 
-  Future<bool> _handleBackGesture() async {
-    await logToFile('MethodChannel onBackPressed. SelectedIndex: $_selectedIndex');
-    debugPrint('MusicApp: MethodChannel onBackPressed. SelectedIndex: $_selectedIndex');
-
-    // Close miniplayer if expanded
-    if (_overlayKey.currentState?.handleBack() ?? false) {
-      await logToFile('handleBack handled by PersistentOverlay');
-      debugPrint('MusicApp: handleBack handled by PersistentOverlay');
-      return true;
-    }
-
-    // 1. Check if the root navigator has any active modal sheets or overlays (e.g. SongMenuSheet, EditMetadataSheet)
+    // 2. Check if the root navigator has any active modal sheets or overlays
     final rootNav = Navigator.of(context, rootNavigator: true);
     if (rootNav.canPop()) {
-      final handled = await rootNav.maybePop();
-      if (handled) {
-        await logToFile('rootNavigator maybePop handled the event softly');
-        debugPrint('MusicApp: rootNavigator maybePop handled the event softly');
-        return true;
-      }
+      rootNav.pop();
+      return;
     }
 
+    // 3. Pop sub-routes first (e.g. PlaylistPage, ArtistPage, NetworkBrowser subfolders)
     final currentNavigator = _navigatorKeys[_selectedIndex].currentState;
-    await logToFile('currentNavigator.canPop(): ${currentNavigator?.canPop()}');
-    debugPrint('MusicApp: currentNavigator.canPop(): ${currentNavigator?.canPop()}');
-
-    // Pop sub-routes first (handling PopScopes softly first, e.g. NetworkBrowserPage subfolders)
     if (currentNavigator?.canPop() ?? false) {
-      final handled = await currentNavigator!.maybePop();
-      if (handled) {
-        await logToFile('sub-route maybePop handled the event softly');
-        debugPrint('MusicApp: sub-route maybePop handled the event softly');
-        return true;
-      }
+      currentNavigator?.pop();
+      return;
     }
 
+    // 4. Let the current page handle back softly (e.g. SearchPage clearing query)
+    if (_selectedIndex == 1 && (_searchKey.currentState?.handleBack() ?? false)) return;
+    if (_selectedIndex == 2 && (_libraryKey.currentState?.handleBack() ?? false)) return;
 
-    // Let the current page handle back softly (e.g. SearchPage clearing query)
-    if (_selectedIndex == 1 && (_searchKey.currentState?.handleBack() ?? false)) {
-      await logToFile('SearchPage handleBack returned true');
-      debugPrint('MusicApp: SearchPage handleBack returned true');
-      return true;
+    // 5. Switch to Home tab if not already on Home
+    if (_selectedIndex != 0) {
+      setState(() => _selectedIndex = 0);
+      return;
     }
 
-    // Let the Library page handle back softly (e.g. switching tabs back to Playlists)
-    if (_selectedIndex == 2 && (_libraryKey.currentState?.handleBack() ?? false)) {
-      await logToFile('LibraryPage handleBack returned true');
-      debugPrint('MusicApp: LibraryPage handleBack returned true');
-      return true;
-    }
-
-    if (_selectedIndex == 0) {
-      final now = DateTime.now();
-      if (_lastBackTime == null ||
-          now.difference(_lastBackTime!) < const Duration(milliseconds: 500) ||
-          now.difference(_lastBackTime!) > const Duration(seconds: 2)) {
-        _lastBackTime = now;
-        if (mounted) {
-          final bottomPad = MediaQuery.of(context).padding.bottom + 8.0;
-          VoxelToast.show(
-            context,
-            'Press back again to exit',
-          );
-        }
-        await logToFile('exit toast shown');
-        debugPrint('MusicApp: exit toast shown');
-        return true;
-      }
-      await logToFile('exiting app via Native onBackPressed');
-      debugPrint('MusicApp: exiting app via Native onBackPressed');
-      return false;
-    } else {
-      await logToFile('switching tab to 0');
-      debugPrint('MusicApp: switching tab to 0');
+    // 6. Double back to exit when on Home tab root
+    final now = DateTime.now();
+    if (_lastBackTime == null || now.difference(_lastBackTime!) > const Duration(seconds: 2)) {
+      _lastBackTime = now;
       if (mounted) {
-        setState(() => _selectedIndex = 0);
+        VoxelToast.show(
+          context,
+          'Press back again to exit',
+          icon: Icons.exit_to_app_rounded,
+        );
       }
-      return true;
+      return;
     }
+
+    // Exit app on second back press within 2 seconds
+    SystemNavigator.pop();
   }
 
   final List<GlobalKey<NavigatorState>> _navigatorKeys = [
@@ -516,12 +473,21 @@ class _MusicAppState extends State<MusicApp> {
       setState(() => _selectedIndex = index);
     }
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBackGestureSync();
+      },
+      child: Scaffold(
       resizeToAvoidBottomInset: false,
       body: PersistentOverlay(
         key: _overlayKey,
         currentIndex: _selectedIndex,
         onTabChanged: handleTabTap,
+        onPlayerStateChanged: () {
+          if (mounted) setState(() {});
+        },
         onPlayingFromTap: (playlistId, isRadio, artistName) {
           // Close player sheet
           _overlayKey.currentState?.handleBack();
@@ -656,9 +622,10 @@ class _MusicAppState extends State<MusicApp> {
                 },
               ),
             ),
-          ),
         ),
-    );
+      ),
+    ),
+  );
   }
 }
 

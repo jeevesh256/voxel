@@ -721,18 +721,6 @@ class _ArtistPageState extends State<ArtistPage> {
         accentColor: Colors.deepPurple.shade400,
         options: [
           SongMenuOption(
-            icon: audioService.isFileLiked(file.path)
-                ? Icons.favorite
-                : Icons.favorite_border,
-            title: audioService.isFileLiked(file.path)
-                ? 'Remove from Liked Songs'
-                : 'Add to Liked Songs',
-            color: Colors.deepPurple.shade200,
-            onTap: () {
-              audioService.toggleLikeFile(file.path);
-            },
-          ),
-          SongMenuOption(
             icon: Icons.playlist_add_rounded,
             title: 'Add to playlist',
             color: Colors.tealAccent.shade400,
@@ -814,7 +802,7 @@ class _ArtistPageState extends State<ArtistPage> {
               const Divider(color: Colors.grey),
               // Existing playlists
               ...customPlaylists.map((playlist) => ListTile(
-                    leading: playlist.artworkPath != null
+                    leading: playlist.artworkPath != null && playlist.artworkPath!.isNotEmpty
                         ? Container(
                             width: 48,
                             height: 48,
@@ -1106,8 +1094,14 @@ class _ArtistPageState extends State<ArtistPage> {
     required String currentTitle,
     required String currentArtist,
   }) async {
+    final rawArtist = currentArtist.trim();
+    final lowerArtist = rawArtist.toLowerCase();
+    final isGenericArtist = lowerArtist == 'unknown artist' ||
+        lowerArtist == 'untitled artist' ||
+        lowerArtist == 'unknown' ||
+        lowerArtist == 'untitled';
     final titleController = TextEditingController(text: currentTitle);
-    final artistController = TextEditingController(text: currentArtist);
+    final artistController = TextEditingController(text: isGenericArtist ? '' : rawArtist);
     Future<List<MetadataResult>>? futureResults;
     final Map<String, Future<Uint8List?>> artPreviewCache = {};
 
@@ -1180,21 +1174,21 @@ class _ArtistPageState extends State<ArtistPage> {
           }
 
           final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-          return SafeArea(
-            top: false,
-            child: AnimatedPadding(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              padding: EdgeInsets.only(bottom: bottomInset),
-              child: FractionallySizedBox(
-                heightFactor: 0.88,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF151518),
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(24)),
-                  ),
-                  child: Column(
+          final bottomPadding = MediaQuery.of(context).padding.bottom;
+          return AnimatedPadding(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: FractionallySizedBox(
+              heightFactor: 0.88,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF151518),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                padding: EdgeInsets.only(bottom: bottomPadding),
+                child: Column(
                     children: [
                       const SizedBox(height: 10),
                       Container(
@@ -1363,7 +1357,6 @@ class _ArtistPageState extends State<ArtistPage> {
                   ),
                 ),
               ),
-            ),
           );
         },
       ),

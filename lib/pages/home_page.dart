@@ -12,7 +12,8 @@ import '../services/audio_service.dart';
 import '../services/radio_browser_service.dart';
 import '../services/radio_playback_guard.dart';
 import '../widgets/voxel_toast.dart';
-import 'playlist_page.dart'; // <-- Missing import added here
+import 'playlist_page.dart';
+import 'artist_page.dart';
 import '../services/artwork_validator.dart';
 import '../models/recently_played_item.dart';
 
@@ -650,7 +651,21 @@ class _HomePageState extends State<HomePage> {
 
               // Tap action
               final VoidCallback onTap = () async {
-                if (item.type == 'playlist') {
+                if (item.type == 'artist' || item.id.startsWith('artist-')) {
+                  final artistName = item.title.startsWith('artist-')
+                      ? item.title.replaceFirst('artist-', '')
+                      : (item.id.startsWith('artist-') ? item.id.replaceFirst('artist-', '') : item.title);
+                  final artistSongs = audioService.getSongsByArtist(artistName);
+                  final artwork = audioService.getArtistArtwork(artistName);
+                  pushMaterialPage(
+                    context,
+                    ArtistPage(
+                      artistName: artistName,
+                      songs: artistSongs,
+                      artistArtwork: artwork,
+                    ),
+                  );
+                } else if (item.type == 'playlist') {
                   pushMaterialPage(
                     context,
                     PlaylistPage(
@@ -678,7 +693,10 @@ class _HomePageState extends State<HomePage> {
               // Fallback Icon and Color selection
               IconData fallbackIcon;
               Color fallbackBgColor;
-              if (item.type == 'playlist') {
+              if (item.type == 'artist' || item.id.startsWith('artist-')) {
+                fallbackIcon = Icons.person_rounded;
+                fallbackBgColor = secondaryContainer;
+              } else if (item.type == 'playlist') {
                 if (item.id == 'liked') {
                   fallbackIcon = Icons.favorite;
                   fallbackBgColor = primaryContainer;
@@ -703,12 +721,20 @@ class _HomePageState extends State<HomePage> {
               }
 
               // Artwork Widget builder
+              final String effectiveArtwork = item.artwork.isNotEmpty
+                  ? item.artwork
+                  : ((item.type == 'artist' || item.id.startsWith('artist-'))
+                      ? (audioService.getArtistArtwork(item.title.startsWith('artist-')
+                              ? item.title.replaceFirst('artist-', '')
+                              : (item.id.startsWith('artist-') ? item.id.replaceFirst('artist-', '') : item.title)) ?? '')
+                      : '');
+
               Widget artworkWidget;
-              if (item.artwork.isNotEmpty) {
-                if (item.type == 'radio') {
-                  artworkWidget = isValidArtwork(item.artwork)
+              if (effectiveArtwork.isNotEmpty) {
+                if (effectiveArtwork.startsWith('http://') || effectiveArtwork.startsWith('https://')) {
+                  artworkWidget = isValidArtwork(effectiveArtwork)
                       ? CachedNetworkImage(
-                          imageUrl: item.artwork,
+                          imageUrl: effectiveArtwork,
                           height: metrics.tileImageSize,
                           width: metrics.tileImageSize,
                           fit: BoxFit.cover,
@@ -744,8 +770,7 @@ class _HomePageState extends State<HomePage> {
                           child: Icon(fallbackIcon, color: Colors.white, size: 40),
                         );
                 } else {
-                  // Song or Playlist local file
-                  final artFile = File(item.artwork);
+                  final artFile = File(effectiveArtwork);
                   artworkWidget = artFile.existsSync()
                       ? Image.file(
                           artFile,

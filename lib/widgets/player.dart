@@ -22,6 +22,7 @@ import '../widgets/radio_menu_sheet.dart';
 import 'queue.dart';
 import 'bottom_chrome_metrics.dart';
 import 'lyrics.dart';
+import 'squishy_action_button.dart';
 import '../services/artwork_validator.dart';
 import '../widgets/voxel_like_button.dart';
 import '../widgets/voxel_play_pause_button.dart';
@@ -472,10 +473,16 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
         return Container(
           color: playlistColor.withOpacity(0.12),
           child: Center(
-            child: Icon(
-              Icons.music_note_rounded,
-              size: 80,
-              color: playlistColor,
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Icon(
+                  Icons.music_note_rounded,
+                  size: 80,
+                  color: playlistColor,
+                ),
+              ),
             ),
           ),
         );
@@ -702,18 +709,6 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
           song: song,
           accentColor: accentColor,
           options: [
-            SongMenuOption(
-              icon: audioService.isFileLiked(song.filePath)
-                  ? Icons.favorite
-                  : Icons.favorite_border,
-              title: audioService.isFileLiked(song.filePath)
-                  ? 'Remove from Liked Songs'
-                  : 'Add to Liked Songs',
-              color: secondaryColor,
-              onTap: () {
-                audioService.toggleLikeFile(song.filePath);
-              },
-            ),
             SongMenuOption(
               icon: Icons.playlist_add_rounded,
               title: 'Add to queue',
@@ -2086,7 +2081,7 @@ class _PlayerPlaybackControls extends StatelessWidget {
                           audioService.toggleShuffle();
                         },
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12.0, 12.0, 12.0, 4.0),
+                    padding: const EdgeInsets.all(12.0),
                     child: Icon(
                       Icons.shuffle,
                       color: isRadio
@@ -2156,7 +2151,7 @@ class _PlayerPlaybackControls extends StatelessWidget {
                           audioService.cycleRepeatMode();
                         },
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12.0, 12.0, 12.0, 4.0),
+                    padding: const EdgeInsets.all(12.0),
                     child: Icon(
                       audioService.loopMode == LoopMode.one
                           ? Icons.repeat_one
@@ -2173,65 +2168,68 @@ class _PlayerPlaybackControls extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 28),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                VoxelActionButton(
-                  icon: Icons.music_note,
-                  label: 'Lyrics',
-                  onPressed: () {
-                    _triggerHapticTap(context);
-                    Navigator.push(
-                      context,
-                      PageRouteBuilder(
-                        opaque: false,
-                        barrierColor: Colors.black54,
-                        barrierDismissible: true,
-                        transitionDuration: const Duration(milliseconds: 300),
-                        reverseTransitionDuration:
-                            const Duration(milliseconds: 250),
-                        pageBuilder: (context, animation, secondaryAnimation) {
-                          return const FullScreenLyricsView();
-                        },
-                        transitionsBuilder:
-                            (context, animation, secondaryAnimation, child) {
-                          return SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, 1),
-                              end: Offset.zero,
-                            ).animate(CurvedAnimation(
-                              parent: animation,
-                              curve: Curves.easeOutCubic,
-                              reverseCurve: Curves.easeInCubic,
-                            )),
-                            child: child,
-                          );
-                        },
-                      ),
-                    );
-                  },
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 48.0),
+                child: ExpressiveButtonRow(
+                  height: 44.0,
+                  left: SquishyButtonParams(
+                    icon: const Icon(Icons.music_note_rounded),
+                    label: const Text('Lyrics'),
+                    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                    onTap: () {
+                      _triggerHapticTap(context);
+                      Navigator.push(
+                        context,
+                        PageRouteBuilder(
+                          opaque: false,
+                          barrierColor: Colors.black54,
+                          barrierDismissible: false,
+                          transitionDuration: const Duration(milliseconds: 300),
+                          reverseTransitionDuration:
+                              const Duration(milliseconds: 250),
+                          pageBuilder: (context, animation, secondaryAnimation) {
+                            return const FullScreenLyricsView();
+                          },
+                          transitionsBuilder:
+                              (context, animation, secondaryAnimation, child) {
+                            return SlideTransition(
+                              position: Tween<Offset>(
+                                begin: const Offset(0, 1),
+                                end: Offset.zero,
+                              ).animate(CurvedAnimation(
+                                parent: animation,
+                                curve: Curves.easeOutCubic,
+                                reverseCurve: Curves.easeInCubic,
+                              )),
+                              child: child,
+                            );
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                  right: SquishyButtonParams(
+                    icon: const Icon(Icons.queue_music_rounded),
+                    label: const Text('Queue'),
+                    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                    onTap: () {
+                      _triggerHapticTap(context);
+                      showModalBottomSheet(
+                        context: context,
+                        isScrollControlled: true,
+                        useRootNavigator: true,
+                        enableDrag: true,
+                        backgroundColor: Colors.transparent,
+                        elevation: 0,
+                        barrierColor: Colors.black.withValues(alpha: 0.5),
+                        builder: (ctx) => const DraggableQueueSheet(),
+                      );
+                    },
+                  ),
                 ),
-                const SizedBox(width: 16),
-                VoxelActionButton(
-                  icon: Icons.queue_music,
-                  label: 'Queue',
-                  onPressed: () {
-                    _triggerHapticTap(context);
-                    showModalBottomSheet(
-                      context: context,
-                      isScrollControlled: true,
-                      useRootNavigator: true,
-                      backgroundColor: Colors.transparent,
-                      elevation: 0,
-                      builder: (ctx) => Theme(
-                        data: Theme.of(context),
-                        child: const DraggableQueueSheet(),
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ),
+              ),
           ],
         );
       },

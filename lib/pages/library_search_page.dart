@@ -13,6 +13,8 @@ import '../services/upnp_service.dart';
 import '../services/webdav_service.dart';
 import '../services/jellyfin_service.dart';
 import '../widgets/radio_menu_sheet.dart';
+import '../widgets/create_playlist_dialog.dart';
+import '../widgets/voxel_toast.dart';
 import 'artist_page.dart';
 import 'network_browser_page.dart';
 import 'playlist_page.dart';
@@ -399,7 +401,69 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
             thumbnail: _pinnedFolderThumbnail(folder),
             title: folder.name,
             subtitle: sub,
-            trailing: const SizedBox(width: 8),
+            trailing: IconButton(
+              icon: Icon(Icons.more_vert_rounded, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              onPressed: () {
+                showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+                  ),
+                  builder: (ctx) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(height: 12),
+                        ListTile(
+                          leading: const Icon(Icons.edit_rounded),
+                          title: const Text('Edit Folder Artwork & Name'),
+                          onTap: () async {
+                            Navigator.pop(ctx);
+                             showModalBottomSheet(
+                              context: context,
+                              isScrollControlled: true,
+                              backgroundColor: Colors.transparent,
+                              builder: (context) => CreatePlaylistDialog(
+                                initialName: folder.name,
+                                initialArtworkPath: folder.artworkPath,
+                                initialColor: folder.artworkColor,
+                                titleText: 'Edit Pinned Folder',
+                                actionText: 'Save',
+                                onSubmit: (name, artworkPath, clearArtwork, color) async {
+                                  await settings.updatePinnedNetworkFolder(
+                                    folder.id,
+                                    name: name,
+                                    artworkPath: artworkPath,
+                                    clearArtwork: clearArtwork,
+                                    artworkColor: color,
+                                  );
+                                  if (mounted) {
+                                    VoxelToast.show(context, 'Pinned folder updated', icon: Icons.check_rounded);
+                                  }
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.push_pin_outlined),
+                          title: const Text('Unpin Folder'),
+                          onTap: () async {
+                            Navigator.pop(ctx);
+                            await settings.unpinNetworkFolder(folder.id);
+                            if (mounted) {
+                              VoxelToast.show(context, 'Folder unpinned from Library');
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
             onTap: () {
               if (folder.type == 'upnp') {
                 pushMaterialPage(

@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
@@ -14,6 +16,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'dart:convert';
 import 'song_metadata_cache.dart';
 import 'storage_service.dart';
+import 'package:path_provider/path_provider.dart';
 
 
 class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
@@ -104,6 +107,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   
   // Getters for queue system
   List<Song> get nextUpQueue => List.unmodifiable(_nextUpQueue);
+  int? get currentIndex => _player.currentIndex;
   
   // Custom shuffle getter (replaces just_audio's shuffle)
   bool get isShuffling => _isCustomShuffling;
@@ -193,6 +197,10 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
   }
   Future<void> _loadRecentlyPlayed() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      _appDocsPath = dir.path;
+    } catch (_) {}
     _prefs = await SharedPreferences.getInstance();
     final cached = _prefs.getStringList(_recentlyPlayedKey) ?? [];
     _recentlyPlayedItems.clear();
@@ -354,8 +362,12 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _prefs = await SharedPreferences.getInstance();
     final likedTracks = _prefs.getStringList(_likedTracksKey) ?? [];
     _likedTracks.clear();
-    _likedTracks.addAll(likedTracks);
-    _playlists['liked'] = likedTracks.map((path) => File(path)).toList();
+    final validLikedTracks = likedTracks.where((path) {
+      final lower = path.toLowerCase();
+      return !lower.endsWith('.jpg') && !lower.endsWith('.jpeg') && !lower.endsWith('.png') && !lower.endsWith('.webp');
+    }).toList();
+    _likedTracks.addAll(validLikedTracks);
+    _playlists['liked'] = validLikedTracks.map((path) => File(path)).toList();
 
     final hiddenTracks = _prefs.getStringList(_hiddenTracksKey) ?? [];
     _hiddenTracks.clear();
@@ -465,6 +477,10 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   // Toggle like status for current track
   /// Toggle liked state for any file by path (not just currently playing).
   Future<void> toggleLikeFile(String path) async {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp')) {
+      return;
+    }
     if (_likedTracks.contains(path)) {
       _likedTracks.remove(path);
       _playlists['liked']?.removeWhere((f) => f.path == path);
@@ -698,12 +714,26 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     return result;
   }
 
+  String? _appDocsPath;
+
   String? getArtistArtwork(String artistName) {
+    if (_appDocsPath != null) {
+      final safeName = artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+      for (final ext in ['jpg', 'png', 'jpeg', 'webp']) {
+        final path = '$_appDocsPath/artist_img_$safeName.$ext';
+        if (File(path).existsSync()) {
+          return path;
+        }
+      }
+    }
+
     final songs = getSongsByArtist(artistName);
     for (var file in songs) {
       final song = _metadataCache.createSongFromFile(file);
-      if (song.albumArt.isNotEmpty && !song.albumArt.startsWith('http') && File(song.albumArt).existsSync()) {
-        return song.albumArt;
+      if (song.albumArt.isNotEmpty) {
+        if (song.albumArt.startsWith('http') || File(song.albumArt).existsSync()) {
+          return song.albumArt;
+        }
       }
     }
     return null;
@@ -797,7 +827,12 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       // Clear radio station when playing files
       _currentRadioStation = null;
       _currentArtistName = artistName;
-      _currentPlaylistId = artistName != null ? null : 'offline';
+      if (artistName != null) {
+        _currentPlaylistId = 'artist-$artistName';
+        addRecentlyPlayedPlaylist(_currentPlaylistId!, songCount: files.length, titleOverride: artistName);
+      } else {
+        _currentPlaylistId = 'offline';
+      }
 
       final songsList = files.map((f) => _metadataCache.createSongFromFile(f)).toList();
       _playlistHandler.updateQueue(songsList, playlistContext: _currentPlaylistId);
@@ -885,14 +920,15 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       _currentArtistName = artistName;
       
       if (artistName != null) {
-        _currentPlaylistId = null;
+        _currentPlaylistId = 'artist-$artistName';
+        addRecentlyPlayedPlaylist(_currentPlaylistId!, songCount: playlistFiles.length, titleOverride: artistName);
       } else {
         _currentPlaylistId = null;
         // Set current playlist by comparing contents exactly
         for (var entry in _playlists.entries) {
           if (listEquals(entry.value, playlistFiles)) {
             _currentPlaylistId = entry.key;
-            addRecentlyPlayedPlaylist(_currentPlaylistId!);
+            addRecentlyPlayedPlaylist(_currentPlaylistId!, songCount: playlistFiles.length);
             break;
           }
         }
@@ -1079,8 +1115,29 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
   }
 
+  /// Get a [Song] model from a local [File] using the metadata cache
+  Song getSongFromFile(File file) {
+    return _metadataCache.createSongFromFile(file);
+  }
+
+  /// Add a list of songs to the end of the queue
+  Future<void> addSongsToQueue(List<Song> songs) async {
+    for (final song in songs) {
+      await addToQueue(song);
+    }
+  }
+
+  /// Insert a list of songs to play next in the queue
+  Future<void> insertSongsNext(List<Song> songs) async {
+    int insertIndex = (_player.currentIndex ?? 0) + 1;
+    for (final song in songs) {
+      await insertAtQueue(song, insertIndex, isNextUp: true);
+      insertIndex++;
+    }
+  }
+
   @override
-  Future<void> insertAtQueue(Song song, int index) async {
+  Future<void> insertAtQueue(Song song, int index, {bool isNextUp = true}) async {
     try {
       final audioSource = _buildAudioSource(
         song.filePath,
@@ -1088,7 +1145,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           id: song.id,
           title: song.title,
           artist: song.artist,
-          album: 'Next Up', // Special marker for manually added songs
+          album: isNextUp ? 'Next Up' : '', // Tag as Next Up only if requested
           artUri: song.albumArt.isNotEmpty
               ? (song.albumArt.startsWith('http') ? Uri.parse(song.albumArt) : Uri.file(song.albumArt))
               : null,
@@ -1101,7 +1158,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         await _player.stop();
         _currentRadioStation = null;
         _nextUpQueue.clear();
-        _nextUpQueue.add(song);
+        if (isNextUp) _nextUpQueue.add(song);
 
         await _playlist.clear();
         await _playlist.add(audioSource);
@@ -1112,28 +1169,137 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       }
 
       final currentIdx = _player.currentIndex ?? -1;
-      final relativeNextUpIndex = (index - currentIdx - 1).clamp(0, _nextUpQueue.length);
       final clampedInsertIndex = index.clamp(0, _playlist.length);
 
-      // Add to next up queue
-      _nextUpQueue.insert(relativeNextUpIndex, song);
+      if (isNextUp) {
+        final relativeNextUpIndex = (index - currentIdx - 1).clamp(0, _nextUpQueue.length);
+        _nextUpQueue.insert(relativeNextUpIndex, song);
+      }
 
-      await _playlist.insert(clampedInsertIndex, _buildAudioSource(
-        song.filePath,
-        MediaItem(
-          id: song.id,
-          title: song.title,
-          artist: song.artist,
-          album: 'Next Up', // Special marker for manually added songs
-          artUri: song.albumArt.isNotEmpty
-              ? (song.albumArt.startsWith('http') ? Uri.parse(song.albumArt) : Uri.file(song.albumArt))
-              : null,
-          duration: song.duration,
-        ),
-      ));
+      await _playlist.insert(clampedInsertIndex, audioSource);
       notifyListeners();
     } catch (e) {
       debugPrint('Error inserting to queue: $e');
+    }
+  }
+
+  Future<void> promoteToNextUp(int index) async {
+    try {
+      final currentIdx = _player.currentIndex ?? -1;
+      if (index < 0 || index >= _playlist.length) return;
+
+      final source = _playlist.sequence[index];
+      final mediaItem = source.tag as MediaItem?;
+      if (mediaItem == null) return;
+
+      // Find insertion index at the end of current Next Up items
+      int targetIdx = (currentIdx >= 0) ? currentIdx + 1 : 0;
+      for (int i = (currentIdx >= 0 ? currentIdx + 1 : 0); i < _playlist.length; i++) {
+        final item = _playlist.sequence[i].tag as MediaItem?;
+        if (item?.album == 'Next Up') {
+          targetIdx = i + 1;
+        } else {
+          break;
+        }
+      }
+
+      // Rebuild audio source tagged with 'Next Up'
+      final newSource = _buildAudioSource(
+        mediaItem.id,
+        MediaItem(
+          id: mediaItem.id,
+          title: mediaItem.title,
+          artist: mediaItem.artist,
+          album: 'Next Up',
+          artUri: mediaItem.artUri,
+          duration: mediaItem.duration,
+        ),
+      );
+
+      if (index == targetIdx || index == targetIdx - 1) {
+        // Just replace at index
+        await _playlist.removeAt(index);
+        await _playlist.insert(index, newSource);
+      } else {
+        await _playlist.removeAt(index);
+        final finalIdx = (index < targetIdx) ? targetIdx - 1 : targetIdx;
+        await _playlist.insert(finalIdx.clamp(0, _playlist.length), newSource);
+      }
+
+      final song = Song(
+        id: mediaItem.id,
+        title: mediaItem.title,
+        artist: mediaItem.artist ?? 'Unknown Artist',
+        filePath: mediaItem.id,
+        albumArt: mediaItem.artUri?.scheme == 'file' ? mediaItem.artUri!.toFilePath() : '',
+      );
+      if (!_nextUpQueue.any((s) => s.id == song.id)) {
+        _nextUpQueue.add(song);
+      }
+
+      final currentQueueSongs = _playlist.sequence.map((src) {
+        final item = src.tag as MediaItem?;
+        return Song(
+          id: item?.id ?? '',
+          title: item?.title ?? '',
+          artist: item?.artist ?? '',
+          filePath: item?.id ?? '',
+          albumArt: (item != null && item.artUri != null)
+              ? (item.artUri!.scheme == 'file' ? item.artUri!.toFilePath() : item.artUri!.toString())
+              : '',
+        );
+      }).toList();
+      _playlistHandler.updateQueue(currentQueueSongs, playlistContext: _currentPlaylistId);
+
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error promoting song to Next Up: $e');
+    }
+  }
+
+  @override
+  Future<void> demoteFromNextUp(int index) async {
+    try {
+      if (index < 0 || index >= _playlist.length) return;
+
+      final source = _playlist.sequence[index];
+      final mediaItem = source.tag as MediaItem?;
+      if (mediaItem == null) return;
+
+      final newSource = _buildAudioSource(
+        mediaItem.id,
+        MediaItem(
+          id: mediaItem.id,
+          title: mediaItem.title,
+          artist: mediaItem.artist,
+          album: '',
+          artUri: mediaItem.artUri,
+          duration: mediaItem.duration,
+        ),
+      );
+
+      await _playlist.removeAt(index);
+      await _playlist.insert(index, newSource);
+
+      _nextUpQueue.removeWhere((s) => s.id == mediaItem.id);
+
+      final currentQueueSongs = _playlist.sequence.map((src) {
+        final item = src.tag as MediaItem?;
+        return Song(
+          id: item?.id ?? '',
+          title: item?.title ?? '',
+          artist: item?.artist ?? '',
+          filePath: item?.id ?? '',
+          albumArt: (item != null && item.artUri != null)
+              ? (item.artUri!.scheme == 'file' ? item.artUri!.toFilePath() : item.artUri!.toString())
+              : '',
+        );
+      }).toList();
+      _playlistHandler.updateQueue(currentQueueSongs, playlistContext: _currentPlaylistId);
+
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error demoting from Next Up: $e');
     }
   }
 
@@ -1169,15 +1335,10 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     try {
       _nextUpQueue.clear();
 
-      final currentIndex = _player.currentIndex;
-      // Iterate backwards to safely remove from concatenating playlist
-      for (int i = _playlist.length - 1; i >= 0; i--) {
-        if (i == currentIndex) continue;
-        final source = _playlist.sequence[i];
-        final mediaItem = source.tag as MediaItem?;
-        if (mediaItem?.album == 'Next Up') {
-          await _playlist.removeAt(i);
-        }
+      final currentIndex = _player.currentIndex ?? 0;
+      // Remove all items after currentIndex from _playlist
+      for (int i = _playlist.length - 1; i > currentIndex; i--) {
+        await _playlist.removeAt(i);
       }
 
       // Sync updated queue back to _playlistHandler
@@ -1203,29 +1364,57 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   @override
   Future<void> reorderQueue(int oldIndex, int newIndex) async {
     try {
-      final currentIndex = _player.currentIndex;
-      
-      // Check if we're reordering within the Next Up section
-      final nextUpStartIndex = (currentIndex ?? 0) + 1;
+      if (oldIndex == newIndex || oldIndex < 0 || oldIndex >= _playlist.length) return;
+      int targetIndex = newIndex > oldIndex ? newIndex - 1 : newIndex;
+      targetIndex = targetIndex.clamp(0, _playlist.length - 1);
+      if (oldIndex == targetIndex) return;
+
+      final currentIndex = _player.currentIndex ?? 0;
+      final nextUpStartIndex = currentIndex + 1;
       final nextUpEndIndex = nextUpStartIndex + _nextUpQueue.length;
-      
-      if (oldIndex >= nextUpStartIndex && oldIndex < nextUpEndIndex &&
-          newIndex >= nextUpStartIndex && newIndex < nextUpEndIndex) {
-        // Reordering within Next Up - update our Next Up queue
-        final nextUpOldIndex = oldIndex - nextUpStartIndex;
-        final nextUpNewIndex = newIndex - nextUpStartIndex;
-        
-        if (nextUpOldIndex >= 0 && nextUpOldIndex < _nextUpQueue.length &&
-            nextUpNewIndex >= 0 && nextUpNewIndex < _nextUpQueue.length) {
-          // Update the Next Up queue data structure
-          final song = _nextUpQueue.removeAt(nextUpOldIndex);
-          _nextUpQueue.insert(nextUpNewIndex, song);
+
+      final wasInNextUp = oldIndex >= nextUpStartIndex && oldIndex < nextUpEndIndex;
+      final isNowInNextUp = targetIndex >= nextUpStartIndex && targetIndex <= nextUpEndIndex;
+
+      Song? movedSong;
+      if (wasInNextUp) {
+        final relIdx = oldIndex - nextUpStartIndex;
+        if (relIdx >= 0 && relIdx < _nextUpQueue.length) {
+          movedSong = _nextUpQueue.removeAt(relIdx);
         }
       }
-      
-      // Move item inside concatenating source
-      await _playlist.move(oldIndex, newIndex);
-      
+
+      await _playlist.move(oldIndex, targetIndex);
+
+      if (isNowInNextUp) {
+        final relTargetIdx = (targetIndex - nextUpStartIndex).clamp(0, _nextUpQueue.length);
+        final item = _playlist.sequence[targetIndex].tag as MediaItem?;
+        final songToInsert = movedSong ?? (item != null ? Song(
+          id: item.id,
+          title: item.title,
+          artist: item.artist ?? 'Unknown Artist',
+          filePath: item.id,
+          albumArt: (item.artUri?.scheme == 'file') ? item.artUri!.toFilePath() : (item.artUri?.toString() ?? ''),
+        ) : null);
+
+        if (songToInsert != null) {
+          _nextUpQueue.insert(relTargetIdx, songToInsert);
+        }
+      }
+
+      final currentQueueSongs = _playlist.sequence.map((src) {
+        final item = src.tag as MediaItem?;
+        return Song(
+          id: item?.id ?? '',
+          filePath: item?.id ?? '',
+          title: item?.title ?? 'Unknown',
+          artist: item?.artist ?? 'Unknown Artist',
+          album: item?.album ?? '',
+          duration: item?.duration ?? Duration.zero,
+        );
+      }).toList();
+
+      _playlistHandler.updateQueue(currentQueueSongs, playlistContext: _currentPlaylistId);
       notifyListeners();
     } catch (e) {
       debugPrint('Error reordering queue: $e');
@@ -1254,8 +1443,30 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     try {
       _isCustomShuffling = !_isCustomShuffling;
       
-      // Use just_audio's native shuffle which doesn't interrupt playback
-      await _player.setShuffleModeEnabled(_isCustomShuffling);
+      // Ensure native shuffle is off since we'll physically shuffle the sequence
+      await _player.setShuffleModeEnabled(false);
+
+      final sequence = _playlist.sequence;
+      final currentIndex = _player.currentIndex ?? 0;
+
+      if (_isCustomShuffling && sequence.length > 2) {
+        // Physical shuffle: randomly rearrange all songs AFTER the current playing song
+        final random = math.Random();
+        
+        // Start from end, swap each item with a random item between currentIndex+1 and i
+        // Instead of true Fisher-Yates, we use move() to shuffle in place
+        final itemsToShuffle = sequence.length - (currentIndex + 1);
+        if (itemsToShuffle > 1) {
+          // A simple physical shuffle by moving items to random indices in the remaining list
+          for (int i = 0; i < itemsToShuffle; i++) {
+            final sourceIdx = currentIndex + 1 + i;
+            final destIdx = currentIndex + 1 + random.nextInt(itemsToShuffle);
+            if (sourceIdx != destIdx) {
+              await _playlist.move(sourceIdx, destIdx);
+            }
+          }
+        }
+      }
       
       notifyListeners();
     } catch (e) {
@@ -1400,12 +1611,13 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     notifyListeners();
   }
 
-  Future<void> updateCustomPlaylist(String playlistId, {String? name, String? artworkPath, int? artworkColor}) async {
+  Future<void> updateCustomPlaylist(String playlistId, {String? name, String? artworkPath, bool clearArtwork = false, int? artworkColor}) async {
     final playlist = _customPlaylists[playlistId];
     if (playlist != null) {
       final updatedPlaylist = playlist.copyWith(
         name: name,
         artworkPath: artworkPath,
+        clearArtwork: clearArtwork,
         artworkColor: artworkColor,
         modifiedAt: DateTime.now(),
       );
@@ -1420,7 +1632,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           id: playlistId,
           title: name ?? currentItem.title,
           subtitle: '${getPlaylistSongs(playlistId).length} songs',
-          artwork: artworkPath ?? currentItem.artwork,
+          artwork: clearArtwork ? '' : (artworkPath ?? currentItem.artwork),
           timestamp: currentItem.timestamp,
           radioStation: currentItem.radioStation,
         );
@@ -1579,10 +1791,24 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           final mediaItem = source.tag as MediaItem?;
           if (mediaItem == null) continue;
 
-          final file = File(mediaItem.id);
-          if (await file.exists()) {
-            final song = _metadataCache.createSongFromFile(file);
+          if (mediaItem.id.startsWith('http://') || mediaItem.id.startsWith('https://')) {
+            final cached = _metadataCache.getMetadata(mediaItem.id);
+            final song = Song(
+              id: mediaItem.id,
+              filePath: mediaItem.id,
+              title: cached?['title'] ?? mediaItem.title,
+              artist: cached?['artist'] ?? mediaItem.artist ?? 'Network Artist',
+              album: cached?['album'] ?? mediaItem.album ?? '',
+              albumArt: cached?['albumArt'] ?? mediaItem.artUri?.toString() ?? '',
+              duration: mediaItem.duration ?? Duration.zero,
+            );
             updatedQueueSongs.add(song);
+          } else {
+            final file = File(mediaItem.id);
+            if (await file.exists()) {
+              final song = _metadataCache.createSongFromFile(file);
+              updatedQueueSongs.add(song);
+            }
           }
         }
 
@@ -1614,18 +1840,36 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     notifyListeners();
   }
 
-  void addRecentlyPlayedPlaylist(String playlistId) {
+  void addRecentlyPlayedPlaylist(String playlistId, {int songCount = 0, String? titleOverride}) {
+    String type = 'playlist';
     String playlistTitle = playlistId == 'liked' ? 'Liked Songs' : (playlistId == 'offline' ? 'Offline' : playlistId);
-    final customPlaylist = _customPlaylists[playlistId];
-    if (customPlaylist != null) {
-      playlistTitle = customPlaylist.name;
+    String subtitle = '';
+    String artwork = '';
+
+    if (playlistId.startsWith('artist-')) {
+      type = 'artist';
+      final artistName = titleOverride ?? playlistId.replaceFirst('artist-', '');
+      playlistTitle = artistName;
+      final artistSongs = getSongsByArtist(artistName);
+      final count = songCount > 0 ? songCount : artistSongs.length;
+      subtitle = '$count ${count == 1 ? 'song' : 'songs'}';
+      artwork = getArtistArtwork(artistName) ?? '';
+    } else {
+      final customPlaylist = _customPlaylists[playlistId];
+      if (customPlaylist != null) {
+        playlistTitle = customPlaylist.name;
+        artwork = customPlaylist.artworkPath ?? '';
+      }
+      final count = songCount > 0 ? songCount : getPlaylistSongs(playlistId).length;
+      subtitle = '$count ${count == 1 ? 'song' : 'songs'}';
     }
+
     _addRecentlyPlayedItem(RecentlyPlayedItem(
-      type: 'playlist',
+      type: type,
       id: playlistId,
       title: playlistTitle,
-      subtitle: '${getPlaylistSongs(playlistId).length} songs',
-      artwork: customPlaylist?.artworkPath ?? '',
+      subtitle: subtitle,
+      artwork: artwork,
       timestamp: DateTime.now().millisecondsSinceEpoch,
     ));
   }
@@ -1639,6 +1883,24 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         return !_hiddenTracks.contains(item.id);
       }
       return true;
+    }).map((item) {
+      if (item.id.startsWith('artist-') || item.title.startsWith('artist-')) {
+        final artistName = item.title.startsWith('artist-')
+            ? item.title.replaceFirst('artist-', '')
+            : item.id.replaceFirst('artist-', '');
+        final artistSongs = getSongsByArtist(artistName);
+        final count = artistSongs.length;
+        return RecentlyPlayedItem(
+          type: 'artist',
+          id: item.id,
+          title: artistName,
+          subtitle: count > 0 ? '$count ${count == 1 ? 'song' : 'songs'}' : (item.subtitle.contains('songs') ? item.subtitle : 'Artist'),
+          artwork: item.artwork.isNotEmpty ? item.artwork : (getArtistArtwork(artistName) ?? ''),
+          timestamp: item.timestamp,
+          radioStation: item.radioStation,
+        );
+      }
+      return item;
     }));
   }
 

@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
@@ -44,6 +45,7 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
     required Song song,
     required int index,
     required PlaylistHandler playlistHandler,
+    required bool isNextUp,
   }) {
     _removeUndoOverlay();
     _pendingUndoSong = song;
@@ -89,8 +91,8 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                       _undoTimer?.cancel();
                       _undoTimer = null;
  
-                      // Instantly re-insert the song back at the exact index
-                      await playlistHandler.insertAtQueue(song, index);
+                      // Instantly re-insert the song back at the exact index and section
+                      await playlistHandler.insertAtQueue(song, index, isNextUp: isNextUp);
  
                       _pendingUndoSong = null;
                       _pendingUndoIndex = null;
@@ -124,17 +126,40 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
     super.dispose();
   }
 
+  Widget _proxyDecorator(Widget child, int index, Animation<double> animation) {
+    Widget inner = child;
+    while (inner is KeyedSubtree) {
+      inner = inner.child;
+    }
+    if (inner is Column && inner.children.isNotEmpty) {
+      return inner.children.last;
+    }
+    return child;
+  }
+
+
+
+
+
   Widget _buildDragHandle() {
-    return Container(
-      padding: const EdgeInsets.only(top: 12, bottom: 8),
-      width: double.infinity,
-      child: Center(
-        child: Container(
-          width: 36,
-          height: 4,
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.2),
-            borderRadius: BorderRadius.circular(2),
+    return GestureDetector(
+      onTap: () {
+        if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      },
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.only(top: 14, bottom: 12),
+        width: double.infinity,
+        child: Center(
+          child: Container(
+            width: 48,
+            height: 5,
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.3),
+              borderRadius: BorderRadius.circular(2.5),
+            ),
           ),
         ),
       ),
@@ -149,9 +174,23 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
     VoidCallback? onClear,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+      padding: const EdgeInsets.fromLTRB(16, 0, 24, 12),
       child: Row(
         children: [
+          IconButton(
+            icon: const Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: Colors.white,
+              size: 28,
+            ),
+            tooltip: 'Close queue',
+            onPressed: () {
+              if (Navigator.of(context).canPop()) {
+                Navigator.of(context).pop();
+              }
+            },
+          ),
+          const SizedBox(width: 4),
           const Text(
             'Queue',
             style: TextStyle(
@@ -220,53 +259,57 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
     final primaryColor = scheme.primary;
 
     return DraggableScrollableSheet(
-      initialChildSize: 0.65,
-      minChildSize: 0.4,
-      maxChildSize: 0.95,
-      snap: true,
-      snapSizes: const [0.65, 0.95],
-      expand: false,
+      initialChildSize: 0.85,
+      maxChildSize: 0.85,
+      minChildSize: 0.0,
+      snap: false,
       builder: (context, scrollController) {
-        return Consumer<PlaylistHandler>(
-          builder: (context, playlistHandler, _) {
-            final audioService = context.watch<AudioPlayerService>();
+        return Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: MediaQuery.of(context).size.height * 0.85,
+            child: Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(28),
+                  topRight: Radius.circular(28),
+                ),
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color.alphaBlend(
+                      primaryColor.withOpacity(0.45),
+                      const Color(0xFF161616),
+                    ),
+                    Color.alphaBlend(
+                      primaryColor.withOpacity(0.12),
+                      const Color(0xFF0F0F0F),
+                    ),
+                    const Color(0xFF0C0C0C),
+                  ],
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Consumer<PlaylistHandler>(
+                  builder: (context, playlistHandler, _) {
+                    final audioService = context.read<AudioPlayerService>();
 
-            return StreamBuilder<MediaItem?>(
-              stream: audioService.currentMediaStream,
-              builder: (context, snapshot) {
-                final currentSong = snapshot.data;
+                    return StreamBuilder<MediaItem?>(
+                      stream: audioService.currentMediaStream,
+                      builder: (context, snapshot) {
+                        final currentSong = snapshot.data;
 
-                return StreamBuilder<SequenceState?>(
-                  stream: audioService.player.sequenceStateStream,
-                  builder: (context, sequenceSnapshot) {
-                    final sequenceState = sequenceSnapshot.data;
+                        return StreamBuilder<SequenceState?>(
+                          stream: audioService.player.sequenceStateStream,
+                          builder: (context, sequenceSnapshot) {
+                            final sequenceState = sequenceSnapshot.data;
 
-                    // Handle empty queue case
-                    if (sequenceState == null || sequenceState.effectiveSequence.isEmpty) {
-                       return Container(
-                        decoration: BoxDecoration(
-                          borderRadius: const BorderRadius.only(
-                            topLeft: Radius.circular(28),
-                            topRight: Radius.circular(28),
-                          ),
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Color.alphaBlend(
-                                primaryColor.withOpacity(0.45),
-                                const Color(0xFF161616),
-                              ),
-                              Color.alphaBlend(
-                                primaryColor.withOpacity(0.12),
-                                const Color(0xFF0F0F0F),
-                              ),
-                              const Color(0xFF0C0C0C),
-                            ],
-                          ),
-                        ),
-                        child: SafeArea(
-                          child: CustomScrollView(
+                        // Handle empty queue case
+                        if (sequenceState == null || sequenceState.effectiveSequence.isEmpty) {
+                          return CustomScrollView(
                             controller: scrollController,
                             physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                             slivers: [
@@ -279,118 +322,65 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                                 ),
                               ),
                               SliverFillRemaining(
+                                hasScrollBody: false,
                                 child: Center(
                                   child: Text(
                                     'No songs in queue',
-                                    style: TextStyle(color: Colors.white.withOpacity(0.6)),
+                                    style: TextStyle(color: Colors.white.withValues(alpha: 0.6)),
                                   ),
                                 ),
                               ),
                             ],
-                          ),
-                        ),
-                      );
-                    }
+                          );
+                        }
 
-                    // Parse queue data
-                    final songs = sequenceState.effectiveSequence.map((source) {
-                      final mediaItem = source.tag as MediaItem?;
-                      if (mediaItem != null) {
-                        final artUri = mediaItem.artUri;
-                        final artPath = artUri != null && artUri.scheme == 'file'
-                            ? artUri.toFilePath()
-                            : '';
-
-                        return Song(
-                          id: mediaItem.id,
-                          title: mediaItem.title,
-                          artist: mediaItem.artist ?? 'Unknown Artist',
-                          filePath: mediaItem.id,
-                          albumArt: artPath,
-                        );
-                      }
-                      return null;
-                    }).where((song) => song != null).cast<Song>().toList();
-
-                    final currentIndex = currentSong != null 
-                      ? songs.indexWhere((song) => song.id == currentSong.id) 
-                      : -1;
-
-                    List<Song> nextUpSongs = [];
-                    List<Song> laterSongs = [];
-
-                    if (currentIndex != -1) {
-                      final remainingSongs = songs.sublist(currentIndex + 1);
-
-                      for (final song in remainingSongs) {
-                        final songIndex = songs.indexOf(song);
-                        if (songIndex < sequenceState.effectiveSequence.length) {
-                          final source = sequenceState.effectiveSequence[songIndex];
+                        // Parse queue data
+                        final songs = sequenceState.effectiveSequence.map((source) {
                           final mediaItem = source.tag as MediaItem?;
+                          if (mediaItem != null) {
+                            final artUri = mediaItem.artUri;
+                            final artPath = artUri != null && artUri.scheme == 'file'
+                                ? artUri.toFilePath()
+                                : '';
 
-                          if (mediaItem?.album == 'Next Up') {
-                            nextUpSongs.add(song);
-                          } else {
-                            laterSongs.add(song);
+                            return Song(
+                              id: mediaItem.id,
+                              title: mediaItem.title,
+                              artist: mediaItem.artist ?? 'Unknown Artist',
+                              filePath: mediaItem.id,
+                              albumArt: artPath,
+                            );
+                          }
+                          return null;
+                        }).where((song) => song != null).cast<Song>().toList();
+
+                        final audioCurrentIndex = audioService.currentIndex;
+                        final currentIndex = (audioCurrentIndex != null && audioCurrentIndex >= 0 && audioCurrentIndex < songs.length)
+                            ? audioCurrentIndex
+                            : (currentSong != null ? songs.indexWhere((song) => song.id == currentSong.id) : -1);
+
+                        List<Song> queueSongs = [];
+                        if (currentIndex != -1 && currentIndex + 1 < songs.length) {
+                          queueSongs = songs.sublist(currentIndex + 1);
+
+                          if (audioService.loopMode == LoopMode.all && currentIndex == songs.length - 1) {
+                            queueSongs.addAll(songs);
                           }
                         }
-                      }
 
-                      if (audioService.loopMode == LoopMode.all && currentIndex == songs.length - 1) {
-                        final playlistSongs = songs.where((song) {
-                          final songIndex = songs.indexOf(song);
-                          if (songIndex < sequenceState.effectiveSequence.length) {
-                            final source = sequenceState.effectiveSequence[songIndex];
-                            final mediaItem = source.tag as MediaItem?;
-                            return mediaItem?.album != 'Next Up';
-                          }
-                          return true;
-                        }).toList();
-                        laterSongs.addAll(playlistSongs);
-                      }
-                    }
+                        final activeSong = currentSong != null
+                            ? Song(
+                                id: currentSong.id,
+                                title: currentSong.title,
+                                artist: currentSong.artist ?? 'Unknown Artist',
+                                filePath: currentSong.id,
+                                albumArt: currentSong.artUri?.scheme == 'file'
+                                    ? currentSong.artUri!.toFilePath()
+                                    : '',
+                              )
+                            : null;
 
-                    nextUpSongs = nextUpSongs.where((song) => !_dismissingItems.contains(song.id)).toList();
-                    laterSongs = laterSongs.where((song) => !_dismissingItems.contains(song.id)).toList();
-                    var queueSongs = [...nextUpSongs, ...laterSongs];
-
-                    final activeSong = currentSong != null
-                        ? Song(
-                            id: currentSong.id,
-                            title: currentSong.title,
-                            artist: currentSong.artist ?? 'Unknown Artist',
-                            filePath: currentSong.id,
-                            albumArt: currentSong.artUri?.scheme == 'file'
-                                ? currentSong.artUri!.toFilePath()
-                                : '',
-                          )
-                        : null;
-
-                    return Container(
-                      decoration: BoxDecoration(
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(28),
-                          topRight: Radius.circular(28),
-                        ),
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Color.alphaBlend(
-                              primaryColor.withOpacity(0.45),
-                              const Color(0xFF161616),
-                            ),
-                            Color.alphaBlend(
-                              primaryColor.withOpacity(0.12),
-                              const Color(0xFF0F0F0F),
-                            ),
-                            const Color(0xFF0C0C0C),
-                          ],
-                        ),
-                      ),
-                      child: SafeArea(
-                        top: true, // Safeguard status bar space when expanded
-                        child: CustomScrollView(
+                        return CustomScrollView(
                           controller: scrollController,
                           physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                           slivers: [
@@ -402,9 +392,9 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                                     trackCount: queueSongs.length,
                                     isShuffling: audioService.isShuffling,
                                     loopMode: audioService.loopMode,
-                                    showClearButton: nextUpSongs.isNotEmpty,
+                                    showClearButton: queueSongs.isNotEmpty,
                                     onClear: () {
-                                      playlistHandler.clearQueue();
+                                      audioService.clearQueue();
                                     },
                                   ),
                                 ],
@@ -443,172 +433,114 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                                   currentSong: currentSong,
                                   audioService: audioService,
                                   playlistHandler: playlistHandler,
-                                  isNextUp: false,
+                                  isNextUp: true,
+                                  isCurrent: true,
                                 ),
                               ),
-                              const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                               const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                             ],
+                              if (queueSongs.isEmpty)
+                                SliverFillRemaining(
+                                  hasScrollBody: false,
+                                  child: Center(
+                                    child: SingleChildScrollView(
+                                      physics: const NeverScrollableScrollPhysics(),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            audioService.loopMode == LoopMode.one 
+                                              ? Icons.repeat_one 
+                                              : Icons.queue_music,
+                                            color: Colors.white.withValues(alpha: 0.4),
+                                            size: 48,
+                                          ),
+                                          const SizedBox(height: 16),
+                                          Text(
+                                            audioService.loopMode == LoopMode.one
+                                              ? 'Current song on repeat'
+                                              : 'No more songs in queue',
+                                            style: TextStyle(
+                                              color: Colors.white.withValues(alpha: 0.6),
+                                              fontSize: 16,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                )
+                             else ...[
+                               SliverToBoxAdapter(
+                                 child: Padding(
+                                   padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+                                   child: Row(
+                                     children: [
+                                       Text(
+                                         'Next Up',
+                                         style: TextStyle(
+                                           color: Colors.white.withOpacity(0.9),
+                                           fontSize: 14,
+                                           fontWeight: FontWeight.w500,
+                                         ),
+                                       ),
+                                       const SizedBox(width: 8),
+                                       Container(
+                                         height: 1,
+                                         width: 20,
+                                         color: Colors.white.withOpacity(0.15),
+                                       ),
+                                     ],
+                                   ),
+                                 ),
+                               ),
+                               SliverPadding(
+                                 padding: EdgeInsets.zero,
+                                 sliver: SliverReorderableList(
+                                   itemCount: queueSongs.length,
+                                   onReorderStart: (index) => HapticFeedback.mediumImpact(),
+                                   onReorder: (oldIndex, newIndex) {
+                                     final actualOldIndex = currentIndex + 1 + oldIndex;
+                                     final actualNewIndex = currentIndex + 1 + newIndex;
+
+                                     if (actualOldIndex >= 0 && actualNewIndex >= 0 && 
+                                         actualOldIndex < songs.length && actualNewIndex <= songs.length &&
+                                         actualOldIndex != actualNewIndex) {
+                                       playlistHandler.reorderQueue(actualOldIndex, actualNewIndex);
+                                     }
+                                   },
+                                   itemBuilder: (context, index) {
+                                     final song = queueSongs[index];
+                                     return _buildQueueItem(
+                                       song: song,
+                                       index: index,
+                                       actualIndex: currentIndex + 1 + index,
+                                       songs: songs,
+                                       currentSong: currentSong,
+                                       audioService: audioService,
+                                       playlistHandler: playlistHandler,
+                                       isNextUp: true,
+                                     );
+                                   },
+                                 ),
+                                ),
+                              ],
                             ],
-                                  if (queueSongs.isEmpty)
-                                    SliverFillRemaining(
-                                      child: Center(
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Icon(
-                                              audioService.loopMode == LoopMode.one 
-                                                ? Icons.repeat_one 
-                                                : Icons.queue_music,
-                                              color: Colors.white.withOpacity(0.4),
-                                              size: 48,
-                                            ),
-                                            const SizedBox(height: 16),
-                                            Text(
-                                              audioService.loopMode == LoopMode.one
-                                                ? 'Current song on repeat'
-                                                : 'No more songs in queue',
-                                              style: TextStyle(
-                                                color: Colors.white.withOpacity(0.6),
-                                                fontSize: 16,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    )
-                                  else ...[
-                                    if (nextUpSongs.isNotEmpty) ...[
-                                      SliverToBoxAdapter(
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                                          child: Row(
-                                            children: [
-                                              Text(
-                                                'Next Up',
-                                                style: TextStyle(
-                                                  color: Colors.white.withOpacity(0.9),
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w500,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Container(
-                                                height: 1,
-                                                width: 20,
-                                                color: Colors.white.withOpacity(0.15),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      SliverPadding(
-                                        padding: EdgeInsets.zero,
-                                        sliver: SliverReorderableList(
-                                          itemCount: nextUpSongs.length,
-                                          onReorderStart: (index) => HapticFeedback.mediumImpact(),
-                                          onReorder: (oldIndex, newIndex) {
-                                            if (nextUpSongs.length <= 1) return;
-
-                                            final actualOldIndex = currentIndex + 1 + oldIndex;
-                                            final actualNewIndex = currentIndex + 1 + newIndex;
-
-                                            if (actualOldIndex >= 0 && actualNewIndex >= 0 && 
-                                                actualOldIndex < songs.length && actualNewIndex < songs.length &&
-                                                actualOldIndex != actualNewIndex) {
-                                              playlistHandler.reorderQueue(actualOldIndex, actualNewIndex);
-                                            }
-                                          },
-                                          itemBuilder: (context, index) {
-                                            final song = nextUpSongs[index];
-                                            return _buildQueueItem(
-                                              song: song,
-                                              index: index,
-                                              actualIndex: currentIndex + 1 + index,
-                                              songs: songs,
-                                              currentSong: currentSong,
-                                              audioService: audioService,
-                                              playlistHandler: playlistHandler,
-                                              isNextUp: true,
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                      if (laterSongs.isNotEmpty)
-                                        const SliverToBoxAdapter(child: SizedBox(height: 16)),
-                                    ],
-
-                                    if (laterSongs.isNotEmpty) ...[
-                                      SliverToBoxAdapter(
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                                          child: Row(
-                                            children: [
-                                              Text(
-                                                'Later',
-                                                style: TextStyle(
-                                                  color: Colors.white.withOpacity(0.9),
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w500,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Container(
-                                                height: 1,
-                                                width: 20,
-                                                color: Colors.white.withOpacity(0.15),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      SliverPadding(
-                                        padding: EdgeInsets.zero,
-                                        sliver: SliverReorderableList(
-                                          itemCount: laterSongs.length,
-                                          onReorderStart: (index) => HapticFeedback.mediumImpact(),
-                                          onReorder: (oldIndex, newIndex) {
-                                            if (audioService.isShuffling || laterSongs.length <= 1) return;
-
-                                            final laterStartIndex = currentIndex + 1 + nextUpSongs.length;
-                                            final actualOldIndex = laterStartIndex + oldIndex;
-                                            final actualNewIndex = laterStartIndex + newIndex;
-
-                                            if (actualOldIndex >= 0 && actualNewIndex >= 0 && 
-                                                actualOldIndex < songs.length && actualNewIndex < songs.length &&
-                                                actualOldIndex != actualNewIndex) {
-                                              playlistHandler.reorderQueue(actualOldIndex, actualNewIndex);
-                                            }
-                                          },
-                                          itemBuilder: (context, index) {
-                                            final song = laterSongs[index];
-                                            final actualIndex = currentIndex + 1 + nextUpSongs.length + index;
-                                            return _buildQueueItem(
-                                              song: song,
-                                              index: index,
-                                              actualIndex: actualIndex,
-                                              songs: songs,
-                                              currentSong: currentSong,
-                                              audioService: audioService,
-                                              playlistHandler: playlistHandler,
-                                              isNextUp: false,
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ],
-                              ),
-                            ),
                           );
                   },
                 );
               },
             );
           },
-        );
-      },
-    );
-  }
+        ),
+      ),
+    ),
+  ),
+);
+},
+);
+}
 
   Widget _buildQueueHeader({
     required int trackCount,
@@ -672,72 +604,67 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
     required AudioPlayerService audioService,
     required PlaylistHandler playlistHandler,
     required bool isNextUp,
+    bool isCurrent = false,
   }) {
-    final isCurrent = actualIndex == (audioService.player.currentIndex ?? -1);
-    final isHidden = _dismissingItems.contains(song.id);
-    final dismissibleKey = ValueKey('queue_${isNextUp ? 'nextup' : 'later'}_${song.id}');
+    final uniqueDismissKey = '${actualIndex}_${song.id}';
+    final isHidden = _dismissingItems.contains(uniqueDismissKey);
+    final itemKey = ValueKey('queue_item_${song.id}_$actualIndex');
+    final dismissibleKey = ValueKey('dismissible_${song.id}_$actualIndex');
 
     if (isHidden) {
       return KeyedSubtree(
-        key: dismissibleKey,
+        key: itemKey,
         child: const SizedBox.shrink(),
       );
     }
     
-    return Dismissible(
-      key: dismissibleKey,
-      background: Container(
-        color: Colors.red.shade400,
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 16),
-        child: const Icon(Icons.delete, color: Colors.white),
+    return Padding(
+      key: itemKey,
+      padding: EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: isCurrent ? 6 : 3,
       ),
-      direction: isCurrent 
-          ? DismissDirection.none
-          : DismissDirection.endToStart,
-      movementDuration: const Duration(milliseconds: 160),
-      resizeDuration: const Duration(milliseconds: 160),
-      confirmDismiss: (direction) async {
-        if (isCurrent) {
-          return false;
-        }
-        return true;
-      },
-      onDismissed: (_) async {
-        if (isCurrent) return;
-        final removedSong = song;
-        final removedIndex = actualIndex;
+      child: Builder(
+        builder: (context) {
+          final primaryColor = Theme.of(context).colorScheme.primary;
+          final hsl = HSLColor.fromColor(primaryColor);
+          // Derive a soft, playful pastel color dynamically
+          final pastelColor = hsl.withSaturation(0.48).withLightness(0.82).toColor();
 
-        // Instantly remove from audio player queue
-        await playlistHandler.removeFromSession(removedIndex);
-
-        if (!mounted) return;
-        _showUndoOverlay(
-          song: removedSong,
-          index: removedIndex,
-          playlistHandler: playlistHandler,
-        );
-      },
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: isCurrent ? 6 : 3,
-        ),
-        child: Builder(
-          builder: (context) {
-            final primaryColor = Theme.of(context).colorScheme.primary;
-            final hsl = HSLColor.fromColor(primaryColor);
-            // Derive a soft, playful pastel color dynamically
-            final pastelColor = hsl.withSaturation(0.48).withLightness(0.82).toColor();
-
-            return Material(
-              color: isCurrent
-                  ? pastelColor
-                  : Colors.white.withOpacity(0.04),
-              borderRadius: BorderRadius.circular(isCurrent ? 16 : 12),
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                key: ValueKey('listile_${song.id}'),
+            return Dismissible(
+              key: dismissibleKey,
+              direction: isCurrent ? DismissDirection.none : DismissDirection.endToStart,
+              dismissThresholds: const {DismissDirection.endToStart: 0.4},
+              onDismissed: (direction) {
+                if (!isCurrent && !_dismissingItems.contains(uniqueDismissKey)) {
+                  setState(() {
+                    _dismissingItems.add(uniqueDismissKey);
+                  });
+                  playlistHandler.removeFromQueue(actualIndex);
+                }
+              },
+              background: Container(
+                margin: const EdgeInsets.symmetric(vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                alignment: Alignment.centerRight,
+                padding: const EdgeInsets.only(right: 24),
+                child: const Icon(
+                  Icons.delete_outline,
+                  color: Colors.redAccent,
+                  size: 26,
+                ),
+              ),
+              child: Material(
+                color: isCurrent
+                    ? pastelColor
+                    : Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(isCurrent ? 16 : 12),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  key: ValueKey('listile_${song.id}'),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
                 horizontalTitleGap: 12,
                 onTap: () {
@@ -816,31 +743,22 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                           audioService: audioService,
                         ),
                       )
-                    : audioService.isShuffling && !isNextUp
-                        ? Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: Icon(
-                              Icons.shuffle,
-                              color: Colors.white.withOpacity(0.3),
-                              size: 16,
-                            ),
-                          )
-                        : ReorderableDragStartListener(
-                            index: index,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              child: Icon(
-                                Icons.drag_handle,
-                                color: Colors.white.withOpacity(0.3),
-                              ),
-                            ),
+                    : ReorderableDragStartListener(
+                        index: index,
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.drag_handle,
+                            color: Colors.white.withValues(alpha: 0.35),
                           ),
+                        ),
+                      ),
               ),
-            );
-          },
+            ),
+          );
+        },
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -949,9 +867,6 @@ class _QueueListState extends State<QueueList> {
                   
                   // Combine for display (Next Up songs first, then Later songs)
                   var queueSongs = [...nextUpSongs, ...laterSongs];
-                  
-                  // Filter out dismissing items from the queue
-                  queueSongs = queueSongs.where((song) => !_dismissingItems.contains(song.id)).toList();
                   
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1173,13 +1088,14 @@ class _QueueListState extends State<QueueList> {
     required PlaylistHandler playlistHandler,
     required bool isNextUp,
   }) {
+    final itemKey = '${actualIndex}_${song.id}';
     // Skip items that are being dismissed
-    if (_dismissingItems.contains(song.id)) {
+    if (_dismissingItems.contains(itemKey)) {
       return const SizedBox.shrink();
     }
     
-    // Use a stable key based on song ID and section
-    final dismissibleKey = ValueKey('queue_${isNextUp ? 'nextup' : 'later'}_${song.id}');
+    // Use a stable key based on song ID and actualIndex
+    final dismissibleKey = ValueKey('queue_${actualIndex}_${song.id}');
     
     return Dismissible(
       key: dismissibleKey,
@@ -1206,20 +1122,19 @@ class _QueueListState extends State<QueueList> {
         // Mark as dismissing to prevent rebuilds
         if (mounted) {
           setState(() {
-            _dismissingItems.add(song.id);
+            _dismissingItems.add(itemKey);
           });
         }
 
         try {
-          // Remove using song ID to avoid index issues
-          await playlistHandler.removeSongFromSession(song.id);
+          await playlistHandler.removeFromQueue(actualIndex);
         } catch (e) {
           debugPrint('Error dismissing song ${song.id}: $e');
         } finally {
           // Clean up the dismissing state
           if (mounted) {
             setState(() {
-              _dismissingItems.remove(song.id);
+              _dismissingItems.remove(itemKey);
             });
           }
         }

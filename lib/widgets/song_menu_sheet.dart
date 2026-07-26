@@ -35,6 +35,7 @@ class SongMenuSheet extends StatefulWidget {
   final Color? rightButtonColor;
   final VoidCallback? onRightButtonTap;
   final VoidCallback? onPlayTap;
+  final bool showLikeButton;
 
   const SongMenuSheet({
     super.key,
@@ -45,6 +46,7 @@ class SongMenuSheet extends StatefulWidget {
     this.rightButtonColor,
     this.onRightButtonTap,
     this.onPlayTap,
+    this.showLikeButton = true,
   });
 
   @override
@@ -147,7 +149,6 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
       return 280.0; // Fixed size for the 4 info cards
     }
 
-    // Helper to find options by keyword
     SongMenuOption? findOpt(String keyword) {
       for (final opt in widget.options) {
         final title = opt.title.toLowerCase();
@@ -156,7 +157,20 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
       return null;
     }
 
-    final playlistOpt = findOpt('playlist');
+    SongMenuOption? findPlaylistOpt() {
+      for (final opt in widget.options) {
+        final title = opt.title.toLowerCase();
+        if (title.contains('playlist') &&
+            !title.contains('edit') &&
+            !title.contains('delete') &&
+            !title.contains('remove')) {
+          return opt;
+        }
+      }
+      return null;
+    }
+
+    final playlistOpt = findPlaylistOpt();
     final nextOpt = findOpt('next') ?? findOpt('play next');
     final editOpt = findOpt('metadata') ?? findOpt('edit');
     final soundOpt = findOpt('sound') ?? findOpt('ringtone');
@@ -192,16 +206,29 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
       return null;
     }
 
+    SongMenuOption? findPlaylistOpt() {
+      for (final opt in widget.options) {
+        final title = opt.title.toLowerCase();
+        if (title.contains('playlist') &&
+            !title.contains('edit') &&
+            !title.contains('delete') &&
+            !title.contains('remove')) {
+          return opt;
+        }
+      }
+      return null;
+    }
+
     // Map options
     final likeOpt = findOpt('liked');
-    final playlistOpt = findOpt('playlist');
+    final playlistOpt = findPlaylistOpt();
     final queueOpt = widget.options.firstWhere(
       (opt) => opt.title.toLowerCase().contains('queue') && !opt.title.toLowerCase().contains('next'),
       orElse: () => SongMenuOption(
         icon: Icons.queue_music_rounded,
         title: 'Add to queue',
         onTap: () {
-          audioService.playFileInContext(File(widget.song.filePath), [File(widget.song.filePath)]);
+          audioService.addToQueue(widget.song);
         },
       ),
     );
@@ -498,10 +525,62 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // ── Row 1: Play (wide) + Like / unlike (narrow) ────────────────
-              ExpressiveButtonRow(
-                leftFlex: 3.0,
-                rightFlex: 1.0,
-                left: SquishyButtonParams(
+              if (widget.showLikeButton || widget.rightButtonIcon != null)
+                ExpressiveButtonRow(
+                  leftFlex: 3.0,
+                  rightFlex: 1.0,
+                  left: SquishyButtonParams(
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: const Text('Play'),
+                    backgroundColor: scheme.primary,
+                    foregroundColor: scheme.onPrimary,
+                    onTap: () {
+                      if (widget.onPlayTap != null) {
+                        widget.onPlayTap!();
+                      } else {
+                        _showToast('Playing song');
+                        audioService.playFileInContext(
+                            File(_song.filePath),
+                            [File(_song.filePath)]);
+                      }
+                    },
+                  ),
+                  right: widget.rightButtonIcon != null
+                      ? SquishyButtonParams(
+                          icon: Icon(widget.rightButtonIcon),
+                          label: const SizedBox.shrink(),
+                          backgroundColor: scheme.surfaceContainerHighest,
+                          foregroundColor: widget.rightButtonColor ?? scheme.onSurface,
+                          onTap: () {
+                            if (widget.onRightButtonTap != null) {
+                              widget.onRightButtonTap!();
+                              stateSetter(() {});
+                              setState(() {});
+                            }
+                          },
+                        )
+                      : SquishyButtonParams(
+                          icon: Icon(isLiked
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_border_rounded),
+                          backgroundColor: scheme.surfaceContainerHighest,
+                          foregroundColor: isLiked ? scheme.primary : scheme.onSurface,
+                          onTap: () {
+                            _showToast(isLiked
+                                ? 'Removed from Library'
+                                : 'Added to Library');
+                            if (likeOpt != null) {
+                              likeOpt.onTap();
+                            } else {
+                              audioService.toggleLikeFile(_song.filePath);
+                            }
+                            stateSetter(() {});
+                            setState(() {});
+                          },
+                        ),
+                )
+              else
+                SquishyActionButton(
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: const Text('Play'),
                   backgroundColor: scheme.primary,
@@ -510,47 +589,10 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                     if (widget.onPlayTap != null) {
                       widget.onPlayTap!();
                     } else {
-                      _showToast('Playing song');
-                      audioService.playFileInContext(
-                          File(_song.filePath),
-                          [File(_song.filePath)]);
+                      _showToast('Playing');
                     }
                   },
                 ),
-                right: widget.rightButtonIcon != null
-                    ? SquishyButtonParams(
-                        icon: Icon(widget.rightButtonIcon),
-                        label: const SizedBox.shrink(),
-                        backgroundColor: scheme.surfaceContainerHighest,
-                        foregroundColor: widget.rightButtonColor ?? scheme.onSurface,
-                        onTap: () {
-                          if (widget.onRightButtonTap != null) {
-                            widget.onRightButtonTap!();
-                            stateSetter(() {});
-                            setState(() {});
-                          }
-                        },
-                      )
-                    : SquishyButtonParams(
-                        icon: Icon(isLiked
-                            ? Icons.favorite_rounded
-                            : Icons.favorite_border_rounded),
-                        backgroundColor: scheme.surfaceContainerHighest,
-                        foregroundColor: isLiked ? scheme.primary : scheme.onSurface,
-                        onTap: () {
-                          _showToast(isLiked
-                              ? 'Removed from Library'
-                              : 'Added to Library');
-                          if (likeOpt != null) {
-                            likeOpt.onTap();
-                          } else {
-                            audioService.toggleLikeFile(_song.filePath);
-                          }
-                          stateSetter(() {});
-                          setState(() {});
-                        },
-                      ),
-              ),
               const SizedBox(height: 8),
 
               // ── Row 2: Add to queue  [+ Play Next] ─────────────────────────
@@ -609,11 +651,11 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                     ),
                     right: SquishyButtonParams(
                       icon: const Icon(Icons.edit_note_rounded),
-                      label: const Text('Edit Info'),
+                      label: Text(editOpt.title),
                       backgroundColor: scheme.surfaceContainerHighest,
                       foregroundColor: scheme.onSurface,
                       onTap: () async {
-                        Navigator.of(context).pop(); // Dismiss menu sheet first
+                        Navigator.of(context, rootNavigator: true).pop(); // Dismiss menu sheet first
                         await editOpt.onTap();
                       },
                     ),
@@ -629,12 +671,12 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                 else
                   SquishyActionButton(
                     icon: const Icon(Icons.edit_note_rounded),
-                    label: const Text('Edit Info'),
+                    label: Text(editOpt!.title),
                     backgroundColor: scheme.surfaceContainerHighest,
                     foregroundColor: scheme.onSurface,
                     onTap: () async {
-                      Navigator.of(context).pop(); // Dismiss menu sheet first
-                      await editOpt!.onTap();
+                      Navigator.of(context, rootNavigator: true).pop(); // Dismiss menu sheet first
+                      await editOpt.onTap();
                     },
                   ),
                 const SizedBox(height: 8),

@@ -7,8 +7,7 @@ import 'package:flutter/material.dart';
 class VoxelToast {
   VoxelToast._();
 
-  static final GlobalKey<_VoxelToastWidgetState> _key =
-      GlobalKey<_VoxelToastWidgetState>();
+  static GlobalKey<_VoxelToastWidgetState>? _key;
   static OverlayEntry? _entry;
   static Timer? _timer;
 
@@ -23,12 +22,13 @@ class VoxelToast {
   }) {
     _timer?.cancel();
 
-    final state = _key.currentState;
+    final state = _key?.currentState;
     if (state != null) {
       // Already visible — just swap text, no re-animation.
       state.update(message, icon);
     } else {
       _entry?.remove();
+      _key = GlobalKey<_VoxelToastWidgetState>();
       _entry = OverlayEntry(
         builder: (overlayCtx) => _VoxelToastWidget(
           key: _key,
@@ -40,7 +40,7 @@ class VoxelToast {
       Overlay.of(context, rootOverlay: true).insert(_entry!);
     }
 
-    _timer = Timer(duration, () => _key.currentState?.dismiss());
+    _timer = Timer(duration, () => _key?.currentState?.dismiss());
   }
 
   static void _cleanup() {
@@ -115,8 +115,9 @@ class _VoxelToastWidgetState extends State<_VoxelToastWidget>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    // Always compute from MediaQuery — guaranteed consistent position everywhere
-    final bottom = MediaQuery.of(context).padding.bottom + kBottomNavigationBarHeight + 8.0;
+    // Positioned slightly higher above the bottom nav bar area
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+    final bottom = bottomInset + 33.0;
 
     return Positioned(
       left: 0,
@@ -132,15 +133,15 @@ class _VoxelToastWidgetState extends State<_VoxelToastWidget>
               type: MaterialType.transparency,
               child: Center(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                   decoration: BoxDecoration(
                     color: scheme.inverseSurface,
                     borderRadius: BorderRadius.circular(100),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.22),
-                        blurRadius: 14,
-                        offset: const Offset(0, 4),
+                        color: Colors.black.withValues(alpha: 0.16),
+                        blurRadius: 10,
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
@@ -148,15 +149,15 @@ class _VoxelToastWidgetState extends State<_VoxelToastWidget>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (_icon != null) ...[
-                        Icon(_icon, color: scheme.onInverseSurface, size: 18),
-                        const SizedBox(width: 8),
+                        Icon(_icon, color: scheme.onInverseSurface, size: 15),
+                        const SizedBox(width: 6),
                       ],
                       Flexible(
                         child: Text(
                           _message,
                           style: TextStyle(
                             color: scheme.onInverseSurface,
-                            fontSize: 13.5,
+                            fontSize: 12,
                             fontWeight: FontWeight.w600,
                             letterSpacing: 0.1,
                           ),

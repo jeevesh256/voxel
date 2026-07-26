@@ -162,8 +162,17 @@ class MetadataService {
     String? artist,
     int limit = 10,
   }) async {
+    final lowerArtist = artist?.trim().toLowerCase() ?? '';
+    final isGenericArtist = lowerArtist == 'unknown artist' ||
+        lowerArtist == 'untitled artist' ||
+        lowerArtist == 'unknown' ||
+        lowerArtist == 'untitled' ||
+        lowerArtist == 'unknown_artist' ||
+        lowerArtist == 'untitled_artist';
+    final cleanArtist = isGenericArtist ? null : artist;
+
     try {
-      final query = [artist, title]
+      final query = [cleanArtist, title]
           .whereType<String>()
           .where((e) => e.trim().isNotEmpty)
           .join(' ')

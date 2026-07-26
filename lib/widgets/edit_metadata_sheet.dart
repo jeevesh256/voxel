@@ -3,12 +3,10 @@ import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:provider/provider.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/song.dart';
-import '../services/audio_service.dart';
 import '../services/metadata_service.dart';
 import '../services/song_metadata_cache.dart';
 import '../widgets/voxel_toast.dart';
@@ -36,18 +34,13 @@ class EditMetadataSheet extends StatefulWidget {
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
+      backgroundColor: Colors.transparent,
       barrierColor: Colors.black54,
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: 0.9,
-        minChildSize: 0.6,
-        maxChildSize: 0.95,
-        expand: false,
-        builder: (context, scrollController) => EditMetadataSheet(
-          song: song,
-          file: file,
-          accentColor: accentColor,
-          onAdvancedSearch: onAdvancedSearch,
-        ),
+      builder: (context) => EditMetadataSheet(
+        song: song,
+        file: file,
+        accentColor: accentColor,
+        onAdvancedSearch: onAdvancedSearch,
       ),
     );
   }
@@ -156,11 +149,6 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
       });
     } catch (e) {
       if (!mounted) return;
-      final audioService = context.read<AudioPlayerService>();
-      final bottomMargin = MediaQuery.of(context).padding.bottom +
-          kBottomNavigationBarHeight +
-          (audioService.isMiniPlayerVisible ? 70.0 : 0.0) +
-          8.0;
       VoxelToast.show(
         context,
         'Auto update failed: $e',
@@ -185,11 +173,6 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
       _selectedAlbumArt = ''; // Clear selected artwork instantly
     });
     if (mounted) {
-      final audioService = context.read<AudioPlayerService>();
-      final bottomMargin = MediaQuery.of(context).padding.bottom +
-          kBottomNavigationBarHeight +
-          (audioService.isMiniPlayerVisible ? 70.0 : 0.0) +
-          8.0;
       VoxelToast.show(
         context,
         'Original metadata loaded. Tap Save Changes to apply.',
@@ -200,239 +183,271 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.95),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                Container(
-                  margin: const EdgeInsets.only(top: 12, bottom: 8),
-                  width: 48,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(3),
+    final backgroundColor = scheme.surfaceContainerHigh;
+
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Container(
+        decoration: BoxDecoration(
+          color: backgroundColor.withValues(alpha: 0.95),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: EdgeInsets.only(bottom: bottomPadding),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(top: 12, bottom: 4),
+                    width: 38,
+                    height: 4.5,
+                    decoration: BoxDecoration(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(2.25),
+                    ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-                  child: Row(
-                    children: [
-                      Icon(Icons.edit_note_rounded, color: widget.accentColor, size: 28),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Text(
-                          'Edit Metadata',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.2,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.edit_note_rounded, color: widget.accentColor, size: 28),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            'Edit Metadata',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.2,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: Column(
-                      children: [
-                        // Album Art Picker
-                        GestureDetector(
-                          onTap: _pickImage,
-                          child: Stack(
-                            alignment: Alignment.center,
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+                      physics: const BouncingScrollPhysics(),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // Album Art Picker
+                          Stack(
+                            clipBehavior: Clip.none,
                             children: [
-                              Container(
-                                width: 120,
-                                height: 120,
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHighest,
-                                  borderRadius: BorderRadius.circular(16),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.15),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 4),
+                              GestureDetector(
+                                onTap: _pickImage,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(18),
+                                  child: Container(
+                                    width: 100,
+                                    height: 100,
+                                    decoration: BoxDecoration(
+                                      color: scheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(18),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.2),
+                                          blurRadius: 10,
+                                          offset: const Offset(0, 4),
+                                        ),
+                                      ],
                                     ),
-                                  ],
-                                ),
-                                child: _selectedAlbumArt != null && _selectedAlbumArt!.isNotEmpty
-                                    ? ClipRRect(
-                                        borderRadius: BorderRadius.circular(16),
-                                        child: Image.file(
-                                          File(_selectedAlbumArt!),
-                                          fit: BoxFit.cover,
-                                          errorBuilder: (_, __, ___) => Icon(
+                                    child: _selectedAlbumArt != null && _selectedAlbumArt!.isNotEmpty
+                                        ? Image.file(
+                                            File(_selectedAlbumArt!),
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) => Icon(
+                                              Icons.add_photo_alternate_rounded,
+                                              size: 36,
+                                              color: widget.accentColor.withValues(alpha: 0.5),
+                                            ),
+                                          )
+                                        : Icon(
                                             Icons.add_photo_alternate_rounded,
-                                            size: 40,
+                                            size: 36,
                                             color: widget.accentColor.withValues(alpha: 0.5),
                                           ),
-                                        ),
-                                      )
-                                    : Icon(
-                                        Icons.add_photo_alternate_rounded,
-                                        size: 40,
-                                        color: widget.accentColor.withValues(alpha: 0.5),
-                                      ),
-                              ),
-                              // Edit Overlay
-                              Container(
-                                width: 120,
-                                height: 120,
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(16),
+                                  ),
                                 ),
-                                child: const Center(
-                                  child: Icon(
-                                    Icons.edit_rounded,
-                                    color: Colors.white,
-                                    size: 26,
+                              ),
+                              // Camera Badge
+                              Positioned(
+                                bottom: -2,
+                                right: -2,
+                                child: GestureDetector(
+                                  onTap: _pickImage,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: widget.accentColor,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: backgroundColor, width: 2),
+                                    ),
+                                    child: const Icon(
+                                      Icons.photo_camera_rounded,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        if (_selectedAlbumArt != null && _selectedAlbumArt!.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8.0),
-                            child: TextButton.icon(
-                              onPressed: () => setState(() => _selectedAlbumArt = ''),
-                              icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 16),
-                              label: const Text('Remove album art', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w600)),
-                              style: TextButton.styleFrom(
-                                backgroundColor: Colors.redAccent.withValues(alpha: 0.1),
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          if (_selectedAlbumArt != null && _selectedAlbumArt!.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: TextButton.icon(
+                                onPressed: () => setState(() => _selectedAlbumArt = ''),
+                                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 15),
+                                label: const Text(
+                                  'Remove album art',
+                                  style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                style: TextButton.styleFrom(
+                                  backgroundColor: Colors.redAccent.withValues(alpha: 0.12),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                  shape: const StadiumBorder(),
+                                ),
                               ),
                             ),
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: _titleController,
+                            style: const TextStyle(color: Colors.white, fontSize: 15),
+                            decoration: _metadataFieldDecoration('Title'),
                           ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _titleController,
-                          style: const TextStyle(color: Colors.white, fontSize: 15),
-                          decoration: _metadataFieldDecoration('Title'),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: _artistController,
-                          style: const TextStyle(color: Colors.white, fontSize: 15),
-                          decoration: _metadataFieldDecoration('Artist'),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: _albumController,
-                          style: const TextStyle(color: Colors.white, fontSize: 15),
-                          decoration: _metadataFieldDecoration('Album'),
-                        ),
-                        const SizedBox(height: 16),
-                        
-                        // Action Buttons
-                        ExpressiveButtonRow(
-                          leftFlex: 1.0,
-                          rightFlex: 1.0,
-                          left: SquishyButtonParams(
-                            icon: _isAutoUpdating
-                                ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: widget.accentColor))
-                                : Icon(Icons.auto_fix_high_rounded, color: widget.accentColor),
-                            label: Text(_isAutoUpdating ? 'Updating...' : 'Auto update'),
-                            backgroundColor: widget.accentColor.withValues(alpha: 0.15),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _artistController,
+                            style: const TextStyle(color: Colors.white, fontSize: 15),
+                            decoration: _metadataFieldDecoration('Artist'),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _albumController,
+                            style: const TextStyle(color: Colors.white, fontSize: 15),
+                            decoration: _metadataFieldDecoration('Album'),
+                          ),
+                          const SizedBox(height: 16),
+
+                          // Action Buttons
+                          ExpressiveButtonRow(
+                            leftFlex: 1.0,
+                            rightFlex: 1.0,
+                            left: SquishyButtonParams(
+                              icon: _isAutoUpdating
+                                  ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: widget.accentColor))
+                                  : Icon(Icons.auto_fix_high_rounded, color: widget.accentColor),
+                              label: Text(_isAutoUpdating ? 'Updating...' : 'Auto update'),
+                              backgroundColor: widget.accentColor.withValues(alpha: 0.15),
+                              foregroundColor: Colors.white,
+                              onTap: _isAutoUpdating ? null : _autoUpdate,
+                            ),
+                            right: SquishyButtonParams(
+                              icon: const Icon(Icons.travel_explore_rounded, color: Colors.blueAccent),
+                              label: const Text('Search'),
+                              backgroundColor: Colors.blue.withValues(alpha: 0.15),
+                              foregroundColor: Colors.white,
+                              onTap: () async {
+                                final result = widget.onAdvancedSearch != null
+                                    ? await widget.onAdvancedSearch!()
+                                    : await _showBuiltInSearch(context);
+                                if (result != null && mounted) {
+                                  setState(() {
+                                    _titleController.text = result['title'] ?? '';
+                                    _artistController.text = result['artist'] ?? '';
+                                    _albumController.text = result['album'] ?? '';
+                                    _selectedAlbumArt = result['albumArt'];
+                                  });
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SquishyActionButton(
+                            icon: const Icon(Icons.restore_rounded, color: Colors.orangeAccent),
+                            label: const Text('Revert to Original'),
+                            backgroundColor: Colors.orange.withValues(alpha: 0.15),
                             foregroundColor: Colors.white,
-                            onTap: _isAutoUpdating ? null : _autoUpdate,
+                            onTap: _revertMetadata,
                           ),
-                          right: SquishyButtonParams(
-                            icon: const Icon(Icons.travel_explore_rounded, color: Colors.blueAccent),
-                            label: const Text('Search'),
-                            backgroundColor: Colors.blue.withValues(alpha: 0.15),
-                            foregroundColor: Colors.white,
-                            onTap: () async {
-                              final result = widget.onAdvancedSearch != null
-                                  ? await widget.onAdvancedSearch!()
-                                  : await _showBuiltInSearch(context);
-                              if (result != null && mounted) {
-                                setState(() {
-                                  _titleController.text = result['title'] ?? '';
-                                  _artistController.text = result['artist'] ?? '';
-                                  _albumController.text = result['album'] ?? '';
-                                  _selectedAlbumArt = result['albumArt'];
-                                });
-                              }
-                            },
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        SquishyActionButton(
-                          icon: const Icon(Icons.restore_rounded, color: Colors.orangeAccent),
-                          label: const Text('Revert to Original'),
-                          backgroundColor: Colors.orange.withValues(alpha: 0.15),
-                          foregroundColor: Colors.white,
-                          onTap: _revertMetadata,
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                // Footer
-                Container(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.25),
-                    border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.05))),
-                  ),
-                  child: ExpressiveButtonRow(
-                    leftFlex: 1.0,
-                    rightFlex: 2.0,
-                    left: SquishyButtonParams(
-                      label: const Text('Cancel'),
-                      backgroundColor: Colors.white.withValues(alpha: 0.08),
-                      foregroundColor: Colors.white70,
-                      onTap: () => Navigator.of(context).pop(),
+                  // Footer
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.2),
+                      border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.05))),
                     ),
-                    right: SquishyButtonParams(
-                      label: const Text('Save Changes'),
-                      backgroundColor: widget.accentColor,
-                      foregroundColor: Colors.white,
-                      onTap: () async {
-                        if (_shouldClearCache) {
+                    child: ExpressiveButtonRow(
+                      leftFlex: 1.0,
+                      rightFlex: 2.0,
+                      left: SquishyButtonParams(
+                        label: const Text('Cancel'),
+                        backgroundColor: Colors.white.withValues(alpha: 0.08),
+                        foregroundColor: Colors.white70,
+                        onTap: () => Navigator.of(context).pop(),
+                      ),
+                      right: SquishyButtonParams(
+                        label: const Text('Save Changes'),
+                        backgroundColor: widget.accentColor,
+                        foregroundColor: Colors.white,
+                        onTap: () async {
                           final cache = SongMetadataCache();
-                          await cache.removeMetadata(widget.song.filePath);
-                        }
-                        if (context.mounted) {
-                          Navigator.of(context).pop({
-                            'title': _titleController.text.trim(),
-                            'artist': _artistController.text.trim(),
-                            'album': _albumController.text.trim(),
-                            'albumArt': _selectedAlbumArt ?? '',
-                          });
-                        }
-                      },
+                          await cache.initialize();
+                          if (_shouldClearCache) {
+                            await cache.removeMetadata(widget.song.filePath);
+                          } else {
+                            final updatedSong = Song(
+                              id: widget.song.id,
+                              filePath: widget.song.filePath,
+                              title: _titleController.text.trim(),
+                              artist: _artistController.text.trim(),
+                              album: _albumController.text.trim(),
+                              albumArt: _selectedAlbumArt ?? '',
+                              duration: widget.song.duration,
+                            );
+                            await cache.saveMetadata(updatedSong);
+                          }
+                          if (context.mounted) {
+                            Navigator.of(context).pop({
+                              'title': _titleController.text.trim(),
+                              'artist': _artistController.text.trim(),
+                              'album': _albumController.text.trim(),
+                              'albumArt': _selectedAlbumArt ?? '',
+                            });
+                          }
+                        },
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
-      ),
-    );
-  }
+      );
+    }
 
   Future<Map<String, dynamic>?> _showBuiltInSearch(BuildContext context) async {
+    final rawArtist = _artistController.text.trim();
+    final lowerArtist = rawArtist.toLowerCase();
+    final isGenericArtist = lowerArtist == 'unknown artist' ||
+        lowerArtist == 'untitled artist' ||
+        lowerArtist == 'unknown' ||
+        lowerArtist == 'untitled';
     final titleController = TextEditingController(text: _titleController.text);
-    final artistController = TextEditingController(text: _artistController.text);
+    final artistController = TextEditingController(text: isGenericArtist ? '' : rawArtist);
     Future<List<MetadataResult>>? futureResults;
     final Map<String, Future<Uint8List?>> artPreviewCache = {};
 
@@ -509,20 +524,20 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
           }
 
           final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-          return SafeArea(
-            top: false,
-            child: AnimatedPadding(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              padding: EdgeInsets.only(bottom: bottomInset),
-              child: FractionallySizedBox(
-                heightFactor: 0.88,
-                child: Container(
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF151518),
-                    borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                  ),
-                  child: Column(
+          final bottomPadding = MediaQuery.of(context).padding.bottom;
+          return AnimatedPadding(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: FractionallySizedBox(
+              heightFactor: 0.88,
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: Color(0xFF151518),
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                padding: EdgeInsets.only(bottom: bottomPadding),
+                child: Column(
                     children: [
                       const SizedBox(height: 10),
                       Container(
@@ -684,7 +699,6 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                   ),
                 ),
               ),
-            ),
           );
         },
       ),

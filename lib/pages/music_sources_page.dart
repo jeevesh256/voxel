@@ -19,7 +19,11 @@ class MusicSourcesPage extends StatefulWidget {
   State<MusicSourcesPage> createState() => _MusicSourcesPageState();
 }
 
-class _MusicSourcesPageState extends State<MusicSourcesPage> {
+class _MusicSourcesPageState extends State<MusicSourcesPage>
+    with SingleTickerProviderStateMixin {
+  late TabController _tabController;
+  double? _dragStartX;
+
   // Local folders state
   bool _isScanning = false;
   bool _showManualEntry = false;
@@ -42,11 +46,17 @@ class _MusicSourcesPageState extends State<MusicSourcesPage> {
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      animationDuration: const Duration(milliseconds: 300),
+    );
     _searchDevices();
   }
 
   @override
   void dispose() {
+    _tabController.dispose();
     _manualController.dispose();
     super.dispose();
   }
@@ -296,88 +306,118 @@ class _MusicSourcesPageState extends State<MusicSourcesPage> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          toolbarHeight: 68,
-          title: const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text(
-              'Music Sources',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
+    return Scaffold(
+      appBar: AppBar(
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        toolbarHeight: 68,
+        title: const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Music Sources',
+            style: TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.5,
             ),
           ),
-          actions: [
-            Consumer<SettingsModel>(
-              builder: (context, settings, _) {
-                final isDefault = _listsEqual(
-                  settings.sourcePaths.toList(),
-                  SettingsModel.defaultSourcePaths,
-                );
-                if (isDefault) return const SizedBox.shrink();
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8, bottom: 8),
-                  child: TextButton(
-                    onPressed: () async {
-                      await settings.resetSourcePaths();
-                      if (!context.mounted) return;
-                      VoxelToast.show(context, 'Reset to defaults');
-                    },
-                    child: Text(
-                      'Reset',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: scheme.primary,
-                      ),
+        ),
+        actions: [
+          Consumer<SettingsModel>(
+            builder: (context, settings, _) {
+              final isDefault = _listsEqual(
+                settings.sourcePaths.toList(),
+                SettingsModel.defaultSourcePaths,
+              );
+              if (isDefault) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(right: 8, bottom: 8),
+                child: TextButton(
+                  onPressed: () async {
+                    await settings.resetSourcePaths();
+                    if (!context.mounted) return;
+                    VoxelToast.show(context, 'Reset to defaults');
+                  },
+                  child: Text(
+                    'Reset',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: scheme.primary,
                     ),
                   ),
-                );
-              },
-            ),
-          ],
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(52),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: TabBar(
-                  tabs: const [
-                    Tab(text: 'Local Folders'),
-                    Tab(text: 'Network Servers'),
-                  ],
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.start,
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 0),
-                  indicator: BoxDecoration(
-                    borderRadius: BorderRadius.circular(22),
-                    color: scheme.primaryContainer,
-                  ),
-                  indicatorSize: TabBarIndicatorSize.tab,
-                  dividerColor: Colors.transparent,
-                  labelColor: scheme.onPrimaryContainer,
-                  unselectedLabelColor: scheme.onSurfaceVariant.withOpacity(0.7),
-                  labelStyle: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                  ),
-                  unselectedLabelStyle: const TextStyle(
-                    fontWeight: FontWeight.w500,
-                    fontSize: 14,
-                  ),
+                ),
+              );
+            },
+          ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(52),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TabBar(
+                controller: _tabController,
+                tabs: const [
+                  Tab(text: 'Local Folders'),
+                  Tab(text: 'Network Servers'),
+                ],
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 0),
+                indicator: BoxDecoration(
+                  borderRadius: BorderRadius.circular(22),
+                  color: scheme.primaryContainer,
+                ),
+                indicatorSize: TabBarIndicatorSize.tab,
+                dividerColor: Colors.transparent,
+                labelColor: scheme.onPrimaryContainer,
+                unselectedLabelColor: scheme.onSurfaceVariant.withOpacity(0.7),
+                labelStyle: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+                unselectedLabelStyle: const TextStyle(
+                  fontWeight: FontWeight.w500,
+                  fontSize: 14,
                 ),
               ),
             ),
           ),
         ),
-        body: TabBarView(
+      ),
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (details) {
+          _dragStartX = details.globalPosition.dx;
+        },
+        onHorizontalDragEnd: (details) {
+          // If the swipe started from the edge, it's an OS back navigation gesture.
+          // Ignore it entirely so we don't accidentally switch tabs.
+          if (_dragStartX != null) {
+            final screenWidth = MediaQuery.of(context).size.width;
+            if (_dragStartX! < 40.0 || _dragStartX! > screenWidth - 40.0) {
+              return;
+            }
+          }
+
+          final vx = details.primaryVelocity ?? 0;
+          final current = _tabController.index;
+          final int next;
+          // Higher threshold to avoid accidental tab switches
+          const thresholdVelocity = 900.0;
+          if (vx < -thresholdVelocity && current < 1) {
+            next = current + 1;
+          } else if (vx > thresholdVelocity && current > 0) {
+            next = current - 1;
+          } else {
+            return;
+          }
+          _tabController.animateTo(next);
+        },
+        child: TabBarView(
+          controller: _tabController,
+          physics: const NeverScrollableScrollPhysics(),
           children: [
             // Tab 1: Local Folders
             Consumer<SettingsModel>(

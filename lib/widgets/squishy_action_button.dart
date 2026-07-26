@@ -100,13 +100,13 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
         final double tLeft = _leftCtrl.value.clamp(0.0, 1.0);
         final double tRight = _rightCtrl.value.clamp(0.0, 1.0);
 
-        // Highly dramatic flex shift: pressed button expands significantly
-        final double currentLeftFlex = widget.leftFlex + (tLeft * 0.9) - (tRight * 0.5);
-        final double currentRightFlex = widget.rightFlex + (tRight * 0.9) - (tLeft * 0.5);
+        // Reduced flex shift: pressed button expands less significantly
+        final double currentLeftFlex = widget.leftFlex + (tLeft * 0.4) - (tRight * 0.25);
+        final double currentRightFlex = widget.rightFlex + (tRight * 0.4) - (tLeft * 0.25);
 
         // Morph corner radius properties
         final double pillR = widget.height / 2;
-        const double pressedR = 8.0;
+        const double pressedR = 12.0;
         const double pillInnerR = 5.0;
         const double pressedInnerR = 0.0;
 
@@ -158,7 +158,7 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
                   _springBack(_leftCtrl);
                 },
                 child: Transform.scale(
-                  scale: lerpDouble(1.0, 0.93, tLeft)!,
+                  scale: lerpDouble(1.0, 0.96, tLeft)!,
                   child: Container(
                     height: widget.height,
                     decoration: BoxDecoration(
@@ -206,7 +206,7 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
                   _springBack(_rightCtrl);
                 },
                 child: Transform.scale(
-                  scale: lerpDouble(1.0, 0.93, tRight)!,
+                  scale: lerpDouble(1.0, 0.96, tRight)!,
                   child: Container(
                     height: widget.height,
                     decoration: BoxDecoration(
@@ -320,10 +320,10 @@ class _SquishyActionButtonState extends State<SquishyActionButton>
   Offset _downPos = Offset.zero;
 
   double get _pillR => widget.height / 2;
-  static const double _pressedR = 10.0;
+  static const double _pressedR = 14.0;
 
   double get _t => _ctrl.value.clamp(0.0, 1.0);
-  double get _scale => lerpDouble(1.0, 0.93, _t)!;
+  double get _scale => lerpDouble(1.0, 0.96, _t)!;
 
   BorderRadius get _br {
     final o = lerpDouble(_pillR, _pressedR, _t)!;

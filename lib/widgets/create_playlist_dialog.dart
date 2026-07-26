@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'voxel_toast.dart';
 import 'squishy_action_button.dart';
+import 'player_theme_wrapper.dart';
 
 /// Curated pool of vibrant Material accent colors for playlists.
 const List<Color> kPlaylistColors = [
@@ -32,6 +33,8 @@ class CreatePlaylistDialog extends StatefulWidget {
   final String actionText;
   final bool useBottomSheetStyle;
   final ScrollController? sheetScrollController;
+  /// Direct onSubmit callback that receives (name, artworkPath, clearArtwork, color)
+  final Future<void> Function(String name, String? artworkPath, bool clearArtwork, int? color)? onSubmit;
 
   const CreatePlaylistDialog({
     super.key,
@@ -42,6 +45,7 @@ class CreatePlaylistDialog extends StatefulWidget {
     this.actionText = 'Create',
     this.useBottomSheetStyle = false,
     this.sheetScrollController,
+    this.onSubmit,
   });
 
   @override
@@ -67,6 +71,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
     } else {
       _selectedColor = kPlaylistColors[0];
     }
+    debugPrint('CreatePlaylistDialog initState: title="${widget.titleText}", initialArtwork=${widget.initialArtworkPath}, onSubmit=${widget.onSubmit != null ? "SET" : "NULL"}');
   }
 
   @override
@@ -75,65 +80,97 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
     super.dispose();
   }
 
-  Future<void> _pickImage() async {
+  Future<void> _pickImage(ColorScheme activeScheme) async {
     try {
-      final scheme = Theme.of(context).colorScheme;
-      final source = await showModalBottomSheet<ImageSource>(
+      final appTheme = Theme.of(context);
+
+      final action = await showModalBottomSheet<String>(
         context: context,
-        backgroundColor: scheme.surfaceContainerHigh,
+        backgroundColor: activeScheme.surfaceContainerHigh,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
-        builder: (context) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 38,
-                  height: 4.5,
-                  decoration: BoxDecoration(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(2.25),
+        builder: (sheetContext) => Theme(
+          data: appTheme.copyWith(colorScheme: activeScheme),
+          child: Builder(
+            builder: (context) {
+              final scheme = Theme.of(context).colorScheme;
+              return SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 4.5,
+                        decoration: BoxDecoration(
+                          color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(2.25),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        'Choose Artwork Source',
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      ExpressiveButtonRow(
+                        leftFlex: 1.0,
+                        rightFlex: 1.0,
+                        left: SquishyButtonParams(
+                          icon: const Icon(Icons.photo_library_rounded),
+                          label: const Text('Gallery'),
+                          backgroundColor: scheme.primaryContainer,
+                          foregroundColor: scheme.onPrimaryContainer,
+                          onTap: () => Navigator.of(context).pop('gallery'),
+                        ),
+                        right: SquishyButtonParams(
+                          icon: const Icon(Icons.camera_alt_rounded),
+                          label: const Text('Camera'),
+                          backgroundColor: scheme.secondaryContainer,
+                          foregroundColor: scheme.onSecondaryContainer,
+                          onTap: () => Navigator.of(context).pop('camera'),
+                        ),
+                      ),
+                      if (_selectedImagePath != null && _selectedImagePath!.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        SquishyActionButton(
+                          icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
+                          label: Text(
+                            'Remove Custom Artwork',
+                            style: TextStyle(
+                              color: scheme.error,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
+                          ),
+                          backgroundColor: scheme.errorContainer.withValues(alpha: 0.4),
+                          foregroundColor: scheme.error,
+                          onTap: () => Navigator.of(context).pop('remove'),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 18),
-                Text(
-                  'Choose Artwork Source',
-                  style: TextStyle(
-                    color: scheme.onSurface,
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ExpressiveButtonRow(
-                  leftFlex: 1.0,
-                  rightFlex: 1.0,
-                  left: SquishyButtonParams(
-                    icon: const Icon(Icons.photo_library_rounded),
-                    label: const Text('Gallery'),
-                    backgroundColor: scheme.primaryContainer,
-                    foregroundColor: scheme.onPrimaryContainer,
-                    onTap: () => Navigator.of(context).pop(ImageSource.gallery),
-                  ),
-                  right: SquishyButtonParams(
-                    icon: const Icon(Icons.camera_alt_rounded),
-                    label: const Text('Camera'),
-                    backgroundColor: scheme.secondaryContainer,
-                    foregroundColor: scheme.onSecondaryContainer,
-                    onTap: () => Navigator.of(context).pop(ImageSource.camera),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-            ),
+              );
+            },
           ),
         ),
       );
       
-      if (source != null) {
+      if (action == 'remove') {
+        setState(() {
+          _selectedImagePath = null;
+          _selectedColor = kPlaylistColors[0];
+        });
+      } else if (action == 'gallery' || action == 'camera') {
+        final source = action == 'gallery' ? ImageSource.gallery : ImageSource.camera;
         final XFile? image = await _picker.pickImage(
           source: source,
           maxWidth: 600,
@@ -153,178 +190,172 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
     }
   }
 
-  void _submit() {
-    Navigator.of(context).pop({
-      'name': _nameController.text.trim(),
-      'artworkPath': _selectedImagePath,
-      'color': _selectedColor?.value,
-    });
+  void _popWithResult([dynamic result]) {
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    if (rootNav.canPop()) {
+      rootNav.pop(result);
+    } else {
+      Navigator.of(context).pop(result);
+    }
+  }
+
+  void _submit() async {
+    final name = _nameController.text.trim();
+    final artworkPath = _selectedImagePath;
+    final clearArtwork = (artworkPath == null || artworkPath.isEmpty) && (widget.initialArtworkPath != null && widget.initialArtworkPath!.isNotEmpty);
+    final color = _selectedColor?.value;
+
+    final payload = {
+      'name': name,
+      'artworkPath': artworkPath,
+      'color': color,
+    };
+    debugPrint('CreatePlaylistDialog _submit: title="${widget.titleText}", artworkPath=$artworkPath, clearArtwork=$clearArtwork');
+
+    if (widget.onSubmit != null) {
+      await widget.onSubmit!(name, artworkPath, clearArtwork, color);
+    }
+    _popWithResult(payload);
   }
 
   @override
   Widget build(BuildContext context) {
     final appTheme = Theme.of(context);
     final rawSeed = _selectedColor ?? appTheme.colorScheme.primary;
-
-    // Generate dynamic M3 dark ColorScheme seeded by the vibrant playlist color!
-    final dynamicScheme = ColorScheme.fromSeed(
-      seedColor: rawSeed,
-      brightness: Brightness.dark,
-    );
-
     final isFolder = widget.titleText.contains('Folder');
     // Use Icons.queue_music_rounded for playlist artwork — matching Library & Home 1:1
     final playlistIcon = isFolder ? Icons.folder_open_rounded : Icons.queue_music_rounded;
 
-    return AnimatedTheme(
-      data: appTheme.copyWith(colorScheme: dynamicScheme),
-      duration: const Duration(milliseconds: 250),
-      curve: Curves.easeInOutCubic,
-      child: Builder(
-        builder: (context) {
-          final scheme = Theme.of(context).colorScheme;
-          final backgroundColor = scheme.surfaceContainerHigh;
+    return PlayerThemeWrapper(
+      artPath: _selectedImagePath,
+      fallbackColor: rawSeed,
+      builder: (context, colorScheme, extractedColor) {
+        final themedAccent = Color.lerp(extractedColor, colorScheme.surface, 0.70) ?? extractedColor;
+        final gradientEnd = Color.lerp(themedAccent, colorScheme.primary, 0.15) != null
+            ? Color.lerp(Color.lerp(themedAccent, colorScheme.primary, 0.15)!, Colors.black, 0.20)!
+            : themedAccent;
 
-          // Theme blended accent matching Homepage / Library Page
-          final themedAccent = Color.lerp(rawSeed, scheme.surface, 0.70) ?? rawSeed;
-          final gradientEnd = Color.lerp(themedAccent, scheme.primary, 0.15) != null
-              ? Color.lerp(Color.lerp(themedAccent, scheme.primary, 0.15)!, Colors.black, 0.20)!
-              : themedAccent;
+        return AnimatedTheme(
+          data: appTheme.copyWith(colorScheme: colorScheme),
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeInOutCubic,
+          child: Builder(
+            builder: (context) {
+              final scheme = Theme.of(context).colorScheme;
+              final backgroundColor = scheme.surfaceContainerHigh;
 
-          return SafeArea(
-            child: Padding(
-              padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeInOutCubic,
-                decoration: BoxDecoration(
-                  color: backgroundColor,
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-                ),
-                padding: EdgeInsets.only(
-                  top: 12,
-                  bottom: MediaQuery.of(context).padding.bottom + 20,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Drag Handle
-                    Center(
-                      child: Container(
-                        width: 38,
-                        height: 4.5,
-                        decoration: BoxDecoration(
-                          color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
-                          borderRadius: BorderRadius.circular(2.25),
-                        ),
-                      ),
+              return SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeInOutCubic,
+                    decoration: BoxDecoration(
+                      color: backgroundColor,
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
                     ),
-                    const SizedBox(height: 20),
+                    padding: EdgeInsets.only(
+                      top: 12,
+                      bottom: MediaQuery.of(context).padding.bottom + 20,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Drag Handle
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4.5,
+                            decoration: BoxDecoration(
+                              color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                              borderRadius: BorderRadius.circular(2.25),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
 
-                    // Header: 64x64 Artwork Tile + Title/Subtitle (matching Library 1:1)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          // Interactive Cover Art Tile matching Library's Icons.queue_music_rounded 1:1
-                          GestureDetector(
-                            onTap: () {
-                              HapticFeedback.lightImpact();
-                              _pickImage();
-                            },
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 250),
-                                    width: 64,
-                                    height: 64,
-                                    color: const Color(0xFF121212),
-                                    child: _selectedImagePath != null
-                                        ? Image.file(
-                                            File(_selectedImagePath!),
-                                            width: 64,
-                                            height: 64,
-                                            fit: BoxFit.cover,
-                                          )
-                                        : AnimatedContainer(
-                                            duration: const Duration(milliseconds: 250),
-                                            width: 64,
-                                            height: 64,
-                                            decoration: BoxDecoration(
-                                              gradient: LinearGradient(
-                                                begin: Alignment.topLeft,
-                                                end: Alignment.bottomRight,
-                                                colors: [
-                                                  themedAccent,
-                                                  gradientEnd,
-                                                ],
+                        // Header: 64x64 Artwork Tile + Title/Subtitle (matching Library 1:1)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              // Interactive Cover Art Tile matching Library's Icons.queue_music_rounded 1:1
+                              Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.lightImpact();
+                                      _pickImage(scheme);
+                                    },
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(16),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: AnimatedContainer(
+                                        duration: const Duration(milliseconds: 250),
+                                        width: 64,
+                                        height: 64,
+                                        color: const Color(0xFF121212),
+                                        child: _selectedImagePath != null && _selectedImagePath!.isNotEmpty
+                                            ? Image.file(
+                                                File(_selectedImagePath!),
+                                                width: 64,
+                                                height: 64,
+                                                fit: BoxFit.cover,
+                                              )
+                                            : AnimatedContainer(
+                                                duration: const Duration(milliseconds: 250),
+                                                width: 64,
+                                                height: 64,
+                                                decoration: BoxDecoration(
+                                                  gradient: LinearGradient(
+                                                    begin: Alignment.topLeft,
+                                                    end: Alignment.bottomRight,
+                                                    colors: [
+                                                      themedAccent,
+                                                      gradientEnd,
+                                                    ],
+                                                  ),
+                                                  borderRadius: BorderRadius.circular(16),
+                                                ),
+                                                alignment: Alignment.center,
+                                                child: Icon(
+                                                  playlistIcon,
+                                                  size: 30,
+                                                  color: themedAccent.computeLuminance() > 0.5 ? Colors.black87 : Colors.white,
+                                                ),
                                               ),
-                                              borderRadius: BorderRadius.circular(16),
-                                            ),
-                                            alignment: Alignment.center,
-                                            child: Icon(
-                                              playlistIcon,
-                                              size: 30,
-                                              color: themedAccent.computeLuminance() > 0.5 ? Colors.black87 : Colors.white,
-                                            ),
-                                          ),
-                                  ),
-                                ),
-                                // Floating Camera Badge
-                                Positioned(
-                                  bottom: -3,
-                                  right: -3,
-                                  child: Container(
-                                    padding: const EdgeInsets.all(5),
-                                    decoration: BoxDecoration(
-                                      color: scheme.primaryContainer,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(color: backgroundColor, width: 2),
-                                    ),
-                                    child: Icon(
-                                      Icons.photo_camera_rounded,
-                                      size: 12,
-                                      color: scheme.onPrimaryContainer,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                // Floating Remove Image Badge
-                                if (_selectedImagePath != null)
+                                  // Floating Camera Badge
                                   Positioned(
-                                    top: -4,
-                                    left: -4,
+                                    bottom: -3,
+                                    right: -3,
                                     child: GestureDetector(
                                       onTap: () {
                                         HapticFeedback.lightImpact();
-                                        setState(() {
-                                          _selectedImagePath = null;
-                                          _selectedColor = kPlaylistColors[0];
-                                        });
+                                        _pickImage(scheme);
                                       },
                                       child: Container(
-                                        padding: const EdgeInsets.all(4),
+                                        padding: const EdgeInsets.all(5),
                                         decoration: BoxDecoration(
-                                          color: scheme.errorContainer,
+                                          color: scheme.primaryContainer,
                                           shape: BoxShape.circle,
-                                          border: Border.all(color: backgroundColor, width: 1.5),
+                                          border: Border.all(color: backgroundColor, width: 2),
                                         ),
                                         child: Icon(
-                                          Icons.close_rounded,
-                                          size: 10,
-                                          color: scheme.onErrorContainer,
+                                          Icons.photo_camera_rounded,
+                                          size: 12,
+                                          color: scheme.onPrimaryContainer,
                                         ),
                                       ),
                                     ),
                                   ),
-                              ],
-                            ),
-                          ),
+                                ],
+                              ),
                           const SizedBox(width: 16),
 
                           // Title & Subtitle
@@ -392,29 +423,32 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
-                                  child: TextField(
-                                    controller: _nameController,
-                                    cursorColor: scheme.primary,
-                                    autofocus: widget.initialName == null || widget.initialName!.isEmpty,
-                                    style: TextStyle(
-                                      color: scheme.onSurface,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                    decoration: InputDecoration(
-                                      hintText: isFolder ? 'Folder Name' : 'Playlist Name',
-                                      hintStyle: TextStyle(
-                                        color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w500,
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: TextField(
+                                      controller: _nameController,
+                                      cursorColor: scheme.primary,
+                                      autofocus: false,
+                                      style: TextStyle(
+                                        color: scheme.onSurface,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
                                       ),
-                                      border: InputBorder.none,
-                                      focusedBorder: InputBorder.none,
-                                      enabledBorder: InputBorder.none,
-                                      contentPadding: EdgeInsets.zero,
+                                      decoration: InputDecoration(
+                                        hintText: isFolder ? 'Folder Name' : 'Playlist Name',
+                                        hintStyle: TextStyle(
+                                          color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                        border: InputBorder.none,
+                                        focusedBorder: InputBorder.none,
+                                        enabledBorder: InputBorder.none,
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                      onChanged: (_) => setState(() {}),
+                                      onSubmitted: (_) => _submit(),
                                     ),
-                                    onChanged: (_) => setState(() {}),
-                                    onSubmitted: (_) => _submit(),
                                   ),
                                 ),
                                 if (value.text.isNotEmpty)
@@ -463,9 +497,10 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                       ),
                       const SizedBox(height: 12),
                       SizedBox(
-                        height: 48,
+                        height: 64,
                         child: ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          clipBehavior: Clip.none,
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                           scrollDirection: Axis.horizontal,
                           itemCount: kPlaylistColors.length,
                           itemBuilder: (context, index) {
@@ -494,9 +529,9 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                                   boxShadow: isSelected
                                       ? [
                                           BoxShadow(
-                                            color: rawColor.withValues(alpha: 0.7),
-                                            blurRadius: 12,
-                                            spreadRadius: 2,
+                                            color: Colors.black.withValues(alpha: 0.4),
+                                            blurRadius: 8,
+                                            offset: const Offset(0, 4),
                                           ),
                                         ]
                                       : [
@@ -526,21 +561,21 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       child: ExpressiveButtonRow(
-                        leftFlex: 2.0,
-                        rightFlex: 1.0,
+                        leftFlex: 1.0,
+                        rightFlex: 2.0,
                         left: SquishyButtonParams(
+                          icon: const Icon(Icons.close_rounded),
+                          label: const Text('Cancel'),
+                          backgroundColor: scheme.surfaceContainerHighest,
+                          foregroundColor: scheme.onSurfaceVariant,
+                          onTap: () => _popWithResult(),
+                        ),
+                        right: SquishyButtonParams(
                           icon: const Icon(Icons.check_rounded),
                           label: Text(widget.actionText),
                           backgroundColor: scheme.primary,
                           foregroundColor: scheme.onPrimary,
                           onTap: _submit,
-                        ),
-                        right: SquishyButtonParams(
-                          icon: const Icon(Icons.close_rounded),
-                          label: const Text('Cancel'),
-                          backgroundColor: scheme.surfaceContainerHighest,
-                          foregroundColor: scheme.onSurfaceVariant,
-                          onTap: () => Navigator.of(context).pop(),
                         ),
                       ),
                     ),
@@ -552,5 +587,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
         },
       ),
     );
+  },
+);
   }
 }

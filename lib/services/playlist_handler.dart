@@ -55,37 +55,48 @@ class PlaylistHandler extends ChangeNotifier {
     }
   }
 
-  Future<void> insertAtQueue(Song song, int index) async {
+  Future<void> insertAtQueue(Song song, int index, {bool isNextUp = true}) async {
     if (_queueManager != null && index >= 0 && index <= _queue.length) {
-      await _queueManager!.insertAtQueue(song, index);
+      await _queueManager!.insertAtQueue(song, index, isNextUp: isNextUp);
       _queue.insert(index, song);
       notifyListeners();
     }
   }
 
+  Future<void> promoteToNextUp(int index) async {
+    if (_queueManager != null) {
+      await _queueManager!.promoteToNextUp(index);
+      notifyListeners();
+    }
+  }
+
+  Future<void> demoteFromNextUp(int index) async {
+    if (_queueManager != null) {
+      await _queueManager!.demoteFromNextUp(index);
+      notifyListeners();
+    }
+  }
+
   Future<void> reorderQueue(int oldIndex, int newIndex) async {
-    // Validate indices
     if (oldIndex < 0 || oldIndex >= _queue.length || 
         newIndex < 0 || newIndex > _queue.length ||
         oldIndex == newIndex) {
       return;
     }
-    
-    // Adjust newIndex for list operations
-    if (newIndex > oldIndex) newIndex--;
 
     try {
-      final song = _queue.removeAt(oldIndex);
-      _queue.insert(newIndex, song);
-
-      // Update the audio player queue to reflect the new order
       if (_queueManager != null) {
         await _queueManager!.reorderQueue(oldIndex, newIndex);
       }
 
+      int localNewIndex = newIndex;
+      if (localNewIndex > oldIndex) localNewIndex--;
+
+      final song = _queue.removeAt(oldIndex);
+      _queue.insert(localNewIndex, song);
+
       notifyListeners();
     } catch (e) {
-      // If reordering fails, try to restore the original state
       debugPrint('Error reordering queue: $e');
     }
   }

@@ -1457,7 +1457,25 @@ class LibraryPageState extends State<LibraryPage>
       builder: (ctx) => SongMenuSheet(
         song: playlistSong,
         accentColor: accentColor,
+        showLikeButton: false,
+        onPlayTap: () async {
+          final audioService = context.read<AudioPlayerService>();
+          await audioService.playPlaylist(playlist.id.toString());
+        },
         options: [
+          SongMenuOption(
+            icon: Icons.queue_music_rounded,
+            title: 'Add to queue',
+            color: accentColor,
+            onTap: () async {
+              final audioService = context.read<AudioPlayerService>();
+              final songs = audioService.getPlaylistSongs(playlist.id.toString());
+              final songList = songs.map((f) => audioService.getSongFromFile(f)).toList();
+              if (songList.isNotEmpty) {
+                await audioService.addSongsToQueue(songList);
+              }
+            },
+          ),
           SongMenuOption(
             icon: Icons.edit_rounded,
             title: 'Edit playlist',
@@ -1721,7 +1739,7 @@ class LibraryPageState extends State<LibraryPage>
   }
 
   Future<void> _showEditPinnedFolderDialog(PinnedNetworkFolder folder, SettingsModel settings) async {
-    final result = await showModalBottomSheet<Map<String, dynamic>>(
+    showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
@@ -1733,22 +1751,30 @@ class LibraryPageState extends State<LibraryPage>
           initialColor: folder.artworkColor,
           titleText: 'Edit Pinned Folder',
           actionText: 'Save',
+          onSubmit: (name, artworkPath, clearArtwork, color) async {
+            await settings.updatePinnedNetworkFolder(
+              folder.id,
+              name: name,
+              artworkPath: artworkPath,
+              clearArtwork: clearArtwork,
+              artworkColor: color,
+            );
+            if (mounted) {
+              VoxelToast.show(
+                context,
+                'Pinned folder updated',
+                icon: Icons.check_rounded,
+              );
+            }
+          },
         );
       },
     );
-
-    if (result != null) {
-      await settings.updatePinnedNetworkFolder(
-        folder.id,
-        name: result['name'] as String?,
-        artworkPath: result['artworkPath'] as String?,
-        artworkColor: result['color'] as int?,
-      );
-    }
   }
 
   Future<void> _showEditPlaylistDialog(dynamic playlist) async {
-    final result = await showModalBottomSheet<Map<String, dynamic>>(
+    final audioService = context.read<AudioPlayerService>();
+    showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
@@ -1760,19 +1786,25 @@ class LibraryPageState extends State<LibraryPage>
           initialColor: playlist.artworkColor,
           titleText: 'Edit Playlist',
           actionText: 'Save',
+          onSubmit: (name, artworkPath, clearArtwork, color) async {
+            await audioService.updateCustomPlaylist(
+              playlist.id,
+              name: name,
+              artworkPath: artworkPath,
+              clearArtwork: clearArtwork,
+              artworkColor: color,
+            );
+            if (mounted) {
+              VoxelToast.show(
+                context,
+                'Playlist updated',
+                icon: Icons.check_rounded,
+              );
+            }
+          },
         );
       },
     );
-
-    if (result != null) {
-      final audioService = context.read<AudioPlayerService>();
-      await audioService.updateCustomPlaylist(
-        playlist.id,
-        name: result['name'] as String?,
-        artworkPath: result['artworkPath'] as String?,
-        artworkColor: result['color'] as int?,
-      );
-    }
   }
 
   Future<void> _showDeletePlaylistDialog(dynamic playlist) async {

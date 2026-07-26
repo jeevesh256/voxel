@@ -318,6 +318,7 @@ class SettingsModel extends ChangeNotifier {
     String id, {
     String? name,
     String? artworkPath,
+    bool clearArtwork = false,
     int? artworkColor,
   }) async {
     _pinnedFolders = _pinnedFolders.map((f) {
@@ -330,7 +331,7 @@ class SettingsModel extends ChangeNotifier {
           serverName: f.serverName,
           path: f.path,
           controlUrl: f.controlUrl,
-          artworkPath: artworkPath ?? f.artworkPath,
+          artworkPath: clearArtwork ? null : (artworkPath ?? f.artworkPath),
           artworkColor: artworkColor ?? f.artworkColor,
         );
       }

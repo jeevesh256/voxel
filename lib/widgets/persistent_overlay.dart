@@ -13,6 +13,7 @@ class PersistentOverlay extends StatefulWidget {
   final Function(int) onTabChanged;
   final bool hideOfflineIndicator;
   final void Function(String? playlistId, bool isRadio, String? artistName)? onPlayingFromTap;
+  final VoidCallback? onPlayerStateChanged;
 
   const PersistentOverlay({
     super.key,
@@ -21,6 +22,7 @@ class PersistentOverlay extends StatefulWidget {
     required this.onTabChanged,
     this.hideOfflineIndicator = false,
     this.onPlayingFromTap,
+    this.onPlayerStateChanged,
   });
 
   @override
@@ -31,6 +33,7 @@ class PersistentOverlayState extends State<PersistentOverlay>
     with SingleTickerProviderStateMixin {
   late final AnimationController _playerController;
   bool _hasNetwork = true;
+  bool _wasCollapsed = true;
 
   @override
   void initState() {
@@ -39,6 +42,15 @@ class PersistentOverlayState extends State<PersistentOverlay>
       vsync: this,
       duration: const Duration(milliseconds: 450),
     );
+    _playerController.addListener(() {
+      if (_playerController.value > 0.0 && _wasCollapsed) {
+        _wasCollapsed = false;
+        widget.onPlayerStateChanged?.call();
+      } else if (_playerController.value == 0.0 && !_wasCollapsed) {
+        _wasCollapsed = true;
+        widget.onPlayerStateChanged?.call();
+      }
+    });
     _checkInitialConnection();
     Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> results) {
       if (mounted) {
@@ -72,6 +84,8 @@ class PersistentOverlayState extends State<PersistentOverlay>
     }
     return false;
   }
+
+  bool get isExpanded => _playerController.value > 0.0;
 
   double _lerp(double a, double b, double t) => a + (b - a) * t;
 

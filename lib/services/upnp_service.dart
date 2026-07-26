@@ -223,7 +223,9 @@ class UpnpService {
       for (final node in didlDoc.findAllElements('item')) {
         final id = node.getAttribute('id') ?? '';
         final title = node.findElements('dc:title').firstOrNull?.innerText ?? 'Unnamed Song';
-        final artist = node.findElements('upnp:artist').firstOrNull?.innerText;
+        final artist = node.findElements('upnp:artist').firstOrNull?.innerText ??
+            node.findElements('dc:creator').firstOrNull?.innerText ??
+            node.findElements('upnp:author').firstOrNull?.innerText;
         final album = node.findElements('upnp:album').firstOrNull?.innerText;
         final artworkUrl = node.findElements('upnp:albumArtURI').firstOrNull?.innerText;
         
@@ -259,14 +261,18 @@ class UpnpService {
 
         if (streamUrl != null) {
           final computedIsVideo = isVideo || (resNode != null && (resNode.getAttribute('protocolInfo') ?? '').contains('video/')) || 
-              (streamUrl.toLowerCase().endsWith('.mp4') || streamUrl.toLowerCase().endsWith('.mkv') || streamUrl.toLowerCase().endsWith('.avi') || streamUrl.toLowerCase().endsWith('.mov') || streamUrl.toLowerCase().endsWith('.webm'));
+              (streamUrl.toLowerCase().endsWith('.mkv') || streamUrl.toLowerCase().endsWith('.avi') || streamUrl.toLowerCase().endsWith('.mov') || streamUrl.toLowerCase().endsWith('.webm'));
+          final String resolvedArtist = (artist != null && artist.trim().isNotEmpty)
+              ? artist.trim()
+              : (computedIsVideo ? 'Video file' : (isPhoto ? 'Plex Photo' : 'Unknown Artist'));
+
           items.add(UpnpMediaItem(
             id: id,
             title: title,
             isContainer: false,
             streamUrl: streamUrl,
-            artist: computedIsVideo ? 'Video file' : (isPhoto ? 'Plex Photo' : artist),
-            album: computedIsVideo ? 'Videos' : (isPhoto ? 'Photos' : album),
+            artist: resolvedArtist,
+            album: (album != null && album.trim().isNotEmpty) ? album.trim() : (computedIsVideo ? 'Videos' : (isPhoto ? 'Photos' : 'Network Album')),
             artworkUrl: artworkUrl ?? (isPhoto ? streamUrl : null),
             type: computedIsVideo ? 'Video' : (isPhoto ? 'Photo' : 'Audio'),
           ));
