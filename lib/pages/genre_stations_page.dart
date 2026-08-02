@@ -212,7 +212,9 @@ class _GenreStationsPageState extends State<GenreStationsPage> {
                                    ? CachedNetworkImage(
                                        imageUrl: station.artworkUrl,
                                        fit: BoxFit.cover,
-                                       filterQuality: FilterQuality.high,
+                                       memCacheWidth: 150,
+                                       memCacheHeight: 150,
+                                       filterQuality: FilterQuality.low,
                                        errorListener: (_) {},
                                        placeholder: (_, __) => Container(
                                          color: Theme.of(context).colorScheme.primaryContainer,

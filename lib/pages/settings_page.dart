@@ -198,6 +198,15 @@ class SettingsPage extends StatelessWidget {
                           },
                         ),
                       ),
+                      SwitchListTile(
+                        title: const Text('Hide Nav Bar Pill When Active'),
+                        subtitle: const Text(
+                          'Only show navigation pill while dragging between bottom bar tabs',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        value: settings.hideNavBarPillWhenActive,
+                        onChanged: (val) => settings.setHideNavBarPillWhenActive(val),
+                      ),
                       const SizedBox(height: 12),
                     ],
                   );

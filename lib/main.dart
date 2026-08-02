@@ -72,11 +72,6 @@ class _MyInitializerState extends State<MyInitializer> {
       await session.configure(const AudioSessionConfiguration.music());
       await session.setActive(true);
 
-      // Test basic audio functionality first
-      final testPlayer = AudioPlayer();
-      await testPlayer.dispose();
-      debugPrint('Basic audio test passed');
-
       // Initialize services
       final playlistHandler = PlaylistHandler();
       final audioService = AudioPlayerService(playlistHandler);
@@ -590,38 +585,32 @@ class _MusicAppState extends State<MusicApp> {
         },
         hideOfflineIndicator:
             _isOnSubPage || _selectedIndex == 1,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 180),
-            switchInCurve: Curves.fastOutSlowIn,
-            switchOutCurve: Curves.fastOutSlowIn,
-            transitionBuilder: (Widget child, Animation<double> animation) {
-              return FadeTransition(
-                opacity: animation,
-                child: RepaintBoundary(
-                  child: child,
+        child: IndexedStack(
+          index: _selectedIndex,
+          children: List.generate(4, (index) {
+            return RepaintBoundary(
+              child: TickerMode(
+                enabled: _selectedIndex == index,
+                child: Navigator(
+                  key: _navigatorKeys[index],
+                  observers: [_navigatorObservers[index]],
+                  onGenerateInitialRoutes: (navigator, initialRoute) {
+                    return [
+                      PageRouteBuilder(
+                        pageBuilder: (context, animation, secondaryAnimation) =>
+                            _pages[index],
+                        settings: RouteSettings(name: '/root_$index'),
+                        transitionDuration: Duration.zero,
+                        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+                          return child;
+                        },
+                      ),
+                    ];
+                  },
                 ),
-              );
-            },
-            child: KeyedSubtree(
-              key: ValueKey<int>(_selectedIndex),
-              child: Navigator(
-                key: _navigatorKeys[_selectedIndex],
-                observers: [_navigatorObservers[_selectedIndex]],
-                onGenerateInitialRoutes: (navigator, initialRoute) {
-                  return [
-                    PageRouteBuilder(
-                      pageBuilder: (context, animation, secondaryAnimation) =>
-                          _pages[_selectedIndex],
-                      settings: RouteSettings(name: '/root_$_selectedIndex'),
-                      transitionDuration: Duration.zero,
-                      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-                        return child;
-                      },
-                    ),
-                  ];
-                },
               ),
-            ),
+            );
+          }),
         ),
       ),
     ),

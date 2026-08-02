@@ -154,8 +154,27 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     });
 
     _player.playerStateStream.listen((state) {
+      if (state.processingState == ProcessingState.idle && !state.playing) {
+        if (_currentRadioStation != null) {
+          _currentRadioStation = null;
+          _currentMedia = null;
+          _updateCurrentMediaSubject();
+        }
+      }
       notifyListeners();
     });
+
+    _player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e, StackTrace st) {
+        debugPrint('Playback stream error caught: $e');
+        _currentRadioStation = null;
+        _currentMedia = null;
+        _player.stop();
+        _updateCurrentMediaSubject();
+        notifyListeners();
+      },
+    );
 
     // Feed valid durations into the BehaviorSubject.
     // ExoPlayer emits the MediaItem tag duration (180000ms default) as a pre-estimate
@@ -233,6 +252,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   bool get isPlaying => _player.playing;
   bool _hasPlayedOnce = false;
   bool get isMiniPlayerVisible {
+    if (_player.processingState == ProcessingState.idle && !_player.playing) {
+      return false;
+    }
     return (currentMedia ?? currentTrack) != null || _currentRadioStation != null;
   }
 
@@ -1560,6 +1582,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           'Cannot connect to \'${station.name}\' — stream may be offline.',
         );
         _currentRadioStation = null;
+        _currentMedia = null;
+        await _player.stop();
+        _updateCurrentMediaSubject();
         notifyListeners();
         return;
       }
@@ -1569,6 +1594,12 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       } catch (e) {
         debugPrint('Error starting radio playback: $e');
         _radioErrorSubject.add('\'${station.name}\' failed to start.');
+        _currentRadioStation = null;
+        _currentMedia = null;
+        await _player.stop();
+        _updateCurrentMediaSubject();
+        notifyListeners();
+        return;
       }
       _updateCurrentMediaSubject();
       notifyListeners();

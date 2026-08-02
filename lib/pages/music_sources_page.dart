@@ -10,6 +10,7 @@ import '../services/upnp_service.dart';
 import '../services/webdav_service.dart';
 import '../services/jellyfin_service.dart';
 import '../widgets/voxel_toast.dart';
+import '../widgets/bouncy_tab_bar.dart';
 import 'network_browser_page.dart';
 
 class MusicSourcesPage extends StatefulWidget {
@@ -23,6 +24,7 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   double? _dragStartX;
+  double _dragDistanceX = 0.0;
 
   // Local folders state
   bool _isScanning = false;
@@ -49,7 +51,7 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
     _tabController = TabController(
       length: 2,
       vsync: this,
-      animationDuration: const Duration(milliseconds: 300),
+      animationDuration: const Duration(milliseconds: 250),
     );
     _searchDevices();
   }
@@ -356,31 +358,13 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: TabBar(
+              child: BouncyMorphingTabBar(
                 controller: _tabController,
-                tabs: const [
-                  Tab(text: 'Local Folders'),
-                  Tab(text: 'Network Servers'),
-                ],
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                labelPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 0),
-                indicator: BoxDecoration(
-                  borderRadius: BorderRadius.circular(22),
-                  color: scheme.primaryContainer,
-                ),
-                indicatorSize: TabBarIndicatorSize.tab,
-                dividerColor: Colors.transparent,
-                labelColor: scheme.onPrimaryContainer,
-                unselectedLabelColor: scheme.onSurfaceVariant.withOpacity(0.7),
-                labelStyle: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                ),
-                unselectedLabelStyle: const TextStyle(
-                  fontWeight: FontWeight.w500,
-                  fontSize: 14,
-                ),
+                tabs: const ['Local Folders', 'Network Servers'],
+                selectedIndex: _tabController.index,
+                onTabChanged: (index) {
+                  setState(() {});
+                },
               ),
             ),
           ),
@@ -390,30 +374,42 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
         behavior: HitTestBehavior.translucent,
         onHorizontalDragStart: (details) {
           _dragStartX = details.globalPosition.dx;
+          _dragDistanceX = 0.0;
+        },
+        onHorizontalDragUpdate: (details) {
+          _dragDistanceX += details.delta.dx;
         },
         onHorizontalDragEnd: (details) {
-          // If the swipe started from the edge, it's an OS back navigation gesture.
-          // Ignore it entirely so we don't accidentally switch tabs.
           if (_dragStartX != null) {
             final screenWidth = MediaQuery.of(context).size.width;
-            if (_dragStartX! < 40.0 || _dragStartX! > screenWidth - 40.0) {
+            // Respect Android system edge back gestures (first 32dp from left or right edge)
+            if (_dragStartX! < 32.0 || _dragStartX! > screenWidth - 32.0) {
               return;
             }
           }
 
           final vx = details.primaryVelocity ?? 0;
           final current = _tabController.index;
-          final int next;
-          // Higher threshold to avoid accidental tab switches
-          const thresholdVelocity = 900.0;
-          if (vx < -thresholdVelocity && current < 1) {
+          final maxIndex = _tabController.length - 1;
+
+          // Dual check: flick velocity OR drag displacement
+          final isFlickLeft = vx < -120.0 || _dragDistanceX < -35.0;
+          final isFlickRight = vx > 120.0 || _dragDistanceX > 35.0;
+
+          int next = current;
+          if (isFlickLeft && current < maxIndex) {
             next = current + 1;
-          } else if (vx > thresholdVelocity && current > 0) {
+          } else if (isFlickRight && current > 0) {
             next = current - 1;
-          } else {
-            return;
           }
-          _tabController.animateTo(next);
+
+          if (next != current) {
+            _tabController.animateTo(
+              next,
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOutCubic,
+            );
+          }
         },
         child: TabBarView(
           controller: _tabController,
@@ -426,11 +422,7 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
                 final availableSuggestions =
                     _suggestions.where((s) => !paths.contains(s.path)).toList();
 
-                final audioService = context.watch<AudioPlayerService>();
-                final hasPlayer = audioService.isMiniPlayerVisible;
-                final bottomPad = MediaQuery.of(context).padding.bottom +
-                    kBottomNavigationBarHeight +
-                    (hasPlayer ? 80.0 : 16.0);
+                final bottomPad = MediaQuery.of(context).padding.bottom + 16.0;
 
                 return CustomScrollView(
                   physics: const AlwaysScrollableScrollPhysics(),
@@ -714,11 +706,7 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
                 final webdavServers = settings.webdavServers;
                 final jellyfinServers = settings.jellyfinServers;
 
-                final audioService = context.watch<AudioPlayerService>();
-                final hasPlayer = audioService.isMiniPlayerVisible;
-                final bottomPad = MediaQuery.of(context).padding.bottom +
-                    kBottomNavigationBarHeight +
-                    (hasPlayer ? 80.0 : 16.0);
+                final bottomPad = MediaQuery.of(context).padding.bottom + 16.0;
 
                 return CustomScrollView(
                   physics: const AlwaysScrollableScrollPhysics(),

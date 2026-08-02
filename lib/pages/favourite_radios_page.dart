@@ -238,7 +238,7 @@ class _FavouriteRadiosPageState extends State<FavouriteRadiosPage> {
                       )
                     : ListView.builder(
                         padding: EdgeInsets.fromLTRB(
-                            0, 0, 0, MediaQuery.of(context).padding.bottom + 16.0), // Add bottom padding for mini player
+                            0, 0, 0, MediaQuery.of(context).padding.bottom + 16.0),
                         itemCount: radios.length,
                         itemBuilder: (context, index) {
                           final radio = radios[index];
@@ -329,7 +329,6 @@ class _FavouriteRadiosPageState extends State<FavouriteRadiosPage> {
                             onTap: () async {
                               final blockReason = await RadioPlaybackGuard.blockingMessage();
                               if (blockReason != null) {
-                                final bottomPad = MediaQuery.of(context).padding.bottom + 8.0;
                                 VoxelToast.show(
                                   context,
                                   blockReason,

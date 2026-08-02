@@ -619,7 +619,9 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
                             ? CachedNetworkImage(
                                 imageUrl: artworkUrl,
                                 fit: BoxFit.cover,
-                                filterQuality: FilterQuality.high,
+                                memCacheWidth: 150,
+                                memCacheHeight: 150,
+                                filterQuality: FilterQuality.low,
                                 errorListener: (_) {},
                                 placeholder: (_, __) => Container(
                                     color: Theme.of(context)
@@ -736,7 +738,7 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final bottomPad = MediaQuery.of(context).padding.bottom + kBottomNavigationBarHeight + 70.0;
+    final bottomPad = MediaQuery.of(context).padding.bottom + 16.0;
 
     return Scaffold(
       backgroundColor: scheme.surface,

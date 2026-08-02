@@ -355,6 +355,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
                                   width: 48,
                                   height: 48,
                                   fit: BoxFit.cover,
+                                  cacheWidth: 150,
+                                  cacheHeight: 150,
                                   errorBuilder: (_, __, ___) =>
                                       playlist.artworkColor != null
                                           ? Container(
@@ -1122,6 +1124,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
                         Image.file(
                           File(customPlaylist!.artworkPath!),
                           fit: BoxFit.cover,
+                          cacheWidth: 350,
+                          cacheHeight: 350,
                           errorBuilder: (_, __, ___) => Container(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
@@ -1347,7 +1351,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
             },
           ),
 
-          // Bottom padding
           SliverToBoxAdapter(
             child: SizedBox(
               height: MediaQuery.of(context).padding.bottom + 16.0,

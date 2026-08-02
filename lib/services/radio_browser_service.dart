@@ -136,6 +136,40 @@ class RadioBrowserService {
     return [];
   }
 
+  Future<List<RadioStation>> searchStations({required String query, int limit = 20}) async {
+    if (query.trim().isEmpty) return [];
+    final q = Uri.encodeComponent(query.trim().toLowerCase());
+    final prefs = await SharedPreferences.getInstance();
+    final cacheKey = 'stations_search_${q}_$limit';
+    final cached = prefs.getString(cacheKey);
+    if (cached != null) {
+      try {
+        final List data = json.decode(cached);
+        return data
+            .map((e) => RadioStation.fromJson(e))
+            .where((s) => s.streamUrl.isNotEmpty)
+            .toList();
+      } catch (_) {}
+    }
+    if (await NetworkPolicy.isOfflineModeEnabled()) return [];
+
+    final baseUrl = await _getActiveBaseUrl();
+    final uri = Uri.parse('$baseUrl/stations/byname/$q?limit=$limit&hidebroken=true');
+    try {
+      final response = await http.get(uri);
+      if (response.statusCode == 200) {
+        final decodedBody = utf8.decode(response.bodyBytes);
+        final List data = json.decode(decodedBody);
+        await prefs.setString(cacheKey, decodedBody);
+        return data
+            .map((e) => RadioStation.fromJson(e))
+            .where((s) => s.streamUrl.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
   Future<List<RadioStation>> fetchTopStations({int limit = 200}) async {
     final prefs = await SharedPreferences.getInstance();
     final cacheKey = 'stations_top_$limit';

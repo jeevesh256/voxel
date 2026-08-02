@@ -535,6 +535,8 @@ class _ArtistPageState extends State<ArtistPage> {
                               child: CachedNetworkImage(
                                 imageUrl: album.artworkUrl,
                                 fit: BoxFit.cover,
+                                memCacheWidth: 300,
+                                memCacheHeight: 300,
                                 placeholder: (context, url) =>
                                     const _ShimmerBox(),
                                 errorWidget: (_, __, ___) => Container(
@@ -677,7 +679,6 @@ class _ArtistPageState extends State<ArtistPage> {
             ),
           ],
 
-          // Bottom padding
           SliverToBoxAdapter(
             child: SizedBox(
               height: MediaQuery.of(context).padding.bottom + 16.0,

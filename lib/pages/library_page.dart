@@ -14,6 +14,7 @@ import '../widgets/voxel_toast.dart';
 import '../widgets/create_playlist_dialog.dart';
 import '../widgets/song_menu_sheet.dart';
 import '../widgets/radio_menu_sheet.dart';
+import '../widgets/bouncy_tab_bar.dart';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'playlist_page.dart';
@@ -150,9 +151,7 @@ class LibraryPageState extends State<LibraryPage>
 
   @override
   Widget build(BuildContext context) {
-    final bottomPad = MediaQuery.of(context).padding.bottom +
-        kBottomNavigationBarHeight +
-        70.0;
+    final bottomPad = MediaQuery.of(context).padding.bottom + 16.0;
 
     return Scaffold(
       backgroundColor: Theme.of(context).colorScheme.surface,
@@ -178,33 +177,13 @@ class LibraryPageState extends State<LibraryPage>
             child: Row(
               children: [
                 Expanded(
-                  child: TabBar(
+                  child: BouncyMorphingTabBar(
                     controller: _tabController,
-                    tabs: const [
-                      Tab(text: 'Playlists'),
-                      Tab(text: 'Artists'),
-                      Tab(text: 'Radios'),
-                    ],
-                    isScrollable: true,
-                    tabAlignment: TabAlignment.start,
-                    labelPadding:
-                        const EdgeInsets.symmetric(horizontal: 18, vertical: 0),
-                    indicator: BoxDecoration(
-                      borderRadius: BorderRadius.circular(22),
-                      color: Theme.of(context).colorScheme.primaryContainer,
-                    ),
-                    indicatorSize: TabBarIndicatorSize.tab,
-                    dividerColor: Colors.transparent,
-                    labelColor:
-                        Theme.of(context).colorScheme.onPrimaryContainer,
-                    unselectedLabelColor: Theme.of(context)
-                        .colorScheme
-                        .onSurfaceVariant
-                        .withOpacity(0.7),
-                    labelStyle: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 14),
-                    unselectedLabelStyle: const TextStyle(
-                        fontWeight: FontWeight.w500, fontSize: 14),
+                    tabs: const ['Playlists', 'Artists', 'Radios'],
+                    selectedIndex: _tabController.index,
+                    onTabChanged: (index) {
+                      setState(() {});
+                    },
                   ),
                 ),
                 SizedBox(

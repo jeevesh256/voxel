@@ -259,7 +259,9 @@ class _AllStationsPageState extends State<AllStationsPage> {
                                   ? CachedNetworkImage(
                                       imageUrl: station.artworkUrl,
                                       fit: BoxFit.cover,
-                                      filterQuality: FilterQuality.medium,
+                                      memCacheWidth: 150,
+                                      memCacheHeight: 150,
+                                      filterQuality: FilterQuality.low,
                                       errorWidget: (_, __, ___) => _buildFallbackArt(context),
                                       placeholder: (_, __) => _buildFallbackArt(context),
                                     )

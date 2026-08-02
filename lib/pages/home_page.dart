@@ -149,6 +149,8 @@ class _HomePageState extends State<HomePage> {
                                 imageUrl: station.artworkUrl,
                                 height: metrics.tileImageSize,
                                 width: metrics.tileImageSize,
+                                memCacheWidth: 200,
+                                memCacheHeight: 200,
                                 fit: BoxFit.cover,
                                 filterQuality: FilterQuality.high,
                                  errorWidget: (_, __, ___) => Container(
@@ -315,7 +317,9 @@ class _HomePageState extends State<HomePage> {
                           height: metrics.tileImageSize,
                           width: metrics.tileImageSize,
                           fit: BoxFit.cover,
-                          filterQuality: FilterQuality.high,
+                          memCacheWidth: 300,
+                          memCacheHeight: 300,
+                          filterQuality: FilterQuality.low,
                           errorWidget: (_, __, ___) => Container(
                             height: metrics.tileImageSize,
                             width: metrics.tileImageSize,
@@ -425,8 +429,7 @@ class _HomePageState extends State<HomePage> {
               _buildRecentlyPlayedRow(),
               _buildRadioStationRow(),
               _buildGenreRadioRow(),
-              _buildForYouRow(),
-              SizedBox(height: MediaQuery.of(context).padding.bottom), // Add padding for mini player
+              SizedBox(height: MediaQuery.of(context).padding.bottom + 16.0),
             ],
           ),
         ),
@@ -738,7 +741,9 @@ class _HomePageState extends State<HomePage> {
                           height: metrics.tileImageSize,
                           width: metrics.tileImageSize,
                           fit: BoxFit.cover,
-                          filterQuality: FilterQuality.high,
+                          memCacheWidth: 300,
+                          memCacheHeight: 300,
+                          filterQuality: FilterQuality.low,
                           placeholder: (_, __) => Container(
                             height: metrics.tileImageSize,
                             width: metrics.tileImageSize,

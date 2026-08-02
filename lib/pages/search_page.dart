@@ -18,9 +18,52 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import '../widgets/voxel_toast.dart';
 import '../widgets/song_menu_sheet.dart';
+import '../widgets/bouncy_tab_bar.dart';
 import '../widgets/radio_menu_sheet.dart';
 import '../services/artwork_validator.dart';
+import 'dart:convert';
 // _isValidArtwork has been replaced by global isValidArtwork from services/artwork_validator.dart
+
+class RecentSearchItem {
+  final String title;
+  final String? subtitle;
+  final String? artwork;
+  final String type;
+
+  RecentSearchItem({
+    required this.title,
+    this.subtitle,
+    this.artwork,
+    this.type = 'query',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'subtitle': subtitle,
+        'artwork': artwork,
+        'type': type,
+      };
+
+  factory RecentSearchItem.fromJson(Map<String, dynamic> json) => RecentSearchItem(
+        title: json['title'] as String? ?? '',
+        subtitle: json['subtitle'] as String?,
+        artwork: json['artwork'] as String?,
+        type: json['type'] as String? ?? 'query',
+      );
+
+  factory RecentSearchItem.fromString(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        final data = jsonDecode(trimmed) as Map<String, dynamic>;
+        return RecentSearchItem.fromJson(data);
+      } catch (_) {}
+    }
+    return RecentSearchItem(title: raw);
+  }
+
+  String toRawString() => jsonEncode(toJson());
+}
 
 // Helper for Cupertino-style page transitions
 void pushMaterialPage(BuildContext context, Widget page) {
@@ -88,6 +131,7 @@ class SearchPageState extends State<SearchPage>
   String _query = '';
   late TabController _tabController;
   double? _dragStartX;
+  double _dragDistanceX = 0.0;
   List<RadioStation> _stations = [];
   List<ITunesTrack> _tracks = [];
   List<ITunesArtist> _itunesArtists = [];
@@ -100,7 +144,7 @@ class SearchPageState extends State<SearchPage>
   final ITunesService _itunesService = ITunesService();
   final RadioBrowserService _radioService = RadioBrowserService();
   final SongMetadataCache _metadataCache = SongMetadataCache();
-  List<String> _recentSearches = [];
+  List<RecentSearchItem> _recentSearches = [];
   String? _appDocumentsPath;
   bool _isScrollingVertically = false;
 
@@ -110,7 +154,12 @@ class SearchPageState extends State<SearchPage>
     _tabController = TabController(
         length: 4,
         vsync: this,
-        animationDuration: const Duration(milliseconds: 300));
+        animationDuration: const Duration(milliseconds: 250));
+    _tabController.addListener(() {
+      if (!_tabController.indexIsChanging && mounted) {
+        setState(() {});
+      }
+    });
     _metadataCache.initialize();
     _loadAppDocumentsPath();
     _searchFocus.addListener(_onFocusChanged);
@@ -159,28 +208,54 @@ class SearchPageState extends State<SearchPage>
   Future<void> _loadRecentSearches() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
+    final List<String> rawList = prefs.getStringList('recent_searches') ?? <String>[];
+    final List<RecentSearchItem> parsed = rawList.map((raw) => RecentSearchItem.fromString(raw)).toList();
     setState(() {
-      _recentSearches = prefs.getStringList('recent_searches') ?? [];
+      _recentSearches = parsed;
     });
   }
 
-  Future<void> _saveRecentSearch(String query) async {
-    final q = query.trim();
+  Future<void> _saveRecentSearch({
+    required String title,
+    String? subtitle,
+    String? artwork,
+    String type = 'query',
+  }) async {
+    final q = title.trim();
     if (q.isEmpty) return;
-    final updated =
-        [q, ..._recentSearches.where((s) => s != q)].take(8).toList();
+
+    final newItem = RecentSearchItem(
+      title: q,
+      subtitle: subtitle,
+      artwork: artwork,
+      type: type,
+    );
+
+    final filtered = _recentSearches
+        .where((item) => item.title.toLowerCase() != q.toLowerCase())
+        .toList();
+
+    final updated = <RecentSearchItem>[newItem, ...filtered].take(8).toList();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList('recent_searches', updated);
+    await prefs.setStringList(
+      'recent_searches',
+      updated.map((item) => item.toRawString()).toList(),
+    );
+
     if (!mounted) return;
-    setState(() => _recentSearches = updated);
+    setState(() => _recentSearches = List<RecentSearchItem>.from(updated));
   }
 
-  Future<void> _removeRecentSearch(String query) async {
-    final updated = _recentSearches.where((s) => s != query).toList();
+  Future<void> _removeRecentSearch(RecentSearchItem item) async {
+    final updated =
+        _recentSearches.where((i) => i.title != item.title).toList();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList('recent_searches', updated);
+    await prefs.setStringList(
+      'recent_searches',
+      updated.map((i) => i.toRawString()).toList(),
+    );
     if (!mounted) return;
-    setState(() => _recentSearches = updated);
+    setState(() => _recentSearches = List<RecentSearchItem>.from(updated));
   }
 
   @override
@@ -193,27 +268,51 @@ class SearchPageState extends State<SearchPage>
     super.dispose();
   }
 
+  List<RadioStation> _searchLocalRadios(String query, AudioPlayerService audioService) {
+    if (query.trim().isEmpty) return [];
+    final q = query.trim().toLowerCase();
+    final allRadios = audioService.allRadios;
+    return allRadios.where((r) {
+      if (audioService.isRadioHidden(r.id)) return false;
+      return _fuzzyMatch(q, r.name) ||
+          _fuzzyMatch(q, r.genre) ||
+          _fuzzyMatch(q, r.country);
+    }).toList();
+  }
+
   Future<void> _runSearch(String query) async {
     final q = query.trim().toLowerCase();
     if (q.isEmpty || !mounted) return;
     final audioService = context.read<AudioPlayerService>();
     final localSongs = _searchLocalSongs(q, audioService);
     final localArtists = _searchLocalArtists(q, audioService);
+    final localRadios = _searchLocalRadios(q, audioService);
 
     setState(() => _loading = true);
     try {
       final results = await Future.wait([
         _itunesService.searchTracks(term: q, limit: 8),
         _itunesService.searchArtists(term: q, limit: 5),
+        _radioService.searchStations(query: q, limit: 15),
         _radioService.fetchStations(genre: q, limit: 15),
       ]);
       if (!mounted) return;
+
+      final remoteByName = results[2] as List<RadioStation>;
+      final remoteByGenre = results[3] as List<RadioStation>;
+      final combinedStations = <RadioStation>[];
+      final seenIds = <String>{};
+
+      for (final station in [...localRadios, ...remoteByName, ...remoteByGenre]) {
+        if (!audioService.isRadioHidden(station.id) && seenIds.add(station.id)) {
+          combinedStations.add(station);
+        }
+      }
+
       setState(() {
         _tracks = results[0] as List<ITunesTrack>;
         _itunesArtists = results[1] as List<ITunesArtist>;
-        _stations = (results[2] as List<RadioStation>)
-            .where((s) => !audioService.isRadioHidden(s.id))
-            .toList();
+        _stations = combinedStations;
         _localSongs = localSongs;
         _localArtists = localArtists;
         _loading = false;
@@ -221,6 +320,7 @@ class SearchPageState extends State<SearchPage>
     } catch (_) {
       if (!mounted) return;
       setState(() {
+        _stations = localRadios;
         _localSongs = localSongs;
         _localArtists = localArtists;
         _loading = false;
@@ -251,6 +351,7 @@ class SearchPageState extends State<SearchPage>
   }
 
   void _searchCategory(String genre) {
+    _saveRecentSearch(title: genre, subtitle: 'Category', type: 'query');
     _searchController.value = TextEditingValue(
       text: genre,
       selection: TextSelection.collapsed(offset: genre.length),
@@ -477,7 +578,6 @@ class SearchPageState extends State<SearchPage>
     }
     final match = exactMatch ?? fuzzyMatch;
     if (match != null) {
-      _saveRecentSearch(track.trackName);
       audioService.playFileInContext(match, offlineSongs);
     } else {
       _showSnackBar('Not in your library');
@@ -503,7 +603,12 @@ class SearchPageState extends State<SearchPage>
         }
       }
     }
-    _saveRecentSearch(artist.artistName);
+    _saveRecentSearch(
+      title: artist.artistName,
+      subtitle: artist.primaryGenre.isNotEmpty ? artist.primaryGenre : 'Artist',
+      artwork: artwork,
+      type: 'artist',
+    );
     // Always navigate — ArtistPage handles empty library gracefully
     pushMaterialPage(
         context,
@@ -609,30 +714,42 @@ class SearchPageState extends State<SearchPage>
         behavior: HitTestBehavior.translucent,
         onHorizontalDragStart: (details) {
           _dragStartX = details.globalPosition.dx;
+          _dragDistanceX = 0.0;
+        },
+        onHorizontalDragUpdate: (details) {
+          _dragDistanceX += details.delta.dx;
         },
         onHorizontalDragEnd: (details) {
-          // If the swipe started from the edge, it's an OS back navigation gesture.
-          // Ignore it entirely so we don't accidentally switch tabs.
           if (_dragStartX != null) {
             final screenWidth = MediaQuery.of(context).size.width;
-            if (_dragStartX! < 40.0 || _dragStartX! > screenWidth - 40.0) {
+            // Respect Android system edge back gestures (first 32dp from left or right edge)
+            if (_dragStartX! < 32.0 || _dragStartX! > screenWidth - 32.0) {
               return;
             }
           }
 
           final vx = details.primaryVelocity ?? 0;
           final current = _tabController.index;
-          final int next;
-          // Higher threshold to avoid accidental tab switches
-          const thresholdVelocity = 900.0;
-          if (vx < -thresholdVelocity && current < 3) {
+          final maxIndex = _tabController.length - 1;
+
+          // Dual check: flick velocity OR drag displacement
+          final isFlickLeft = vx < -120.0 || _dragDistanceX < -35.0;
+          final isFlickRight = vx > 120.0 || _dragDistanceX > 35.0;
+
+          int next = current;
+          if (isFlickLeft && current < maxIndex) {
             next = current + 1;
-          } else if (vx > thresholdVelocity && current > 0) {
+          } else if (isFlickRight && current > 0) {
             next = current - 1;
-          } else {
-            return;
           }
-          _tabController.animateTo(next);
+
+          if (next != current) {
+            _tabController.animateTo(
+              next,
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOutCubic,
+            );
+          }
         },
         child: TabBarView(
           controller: _tabController,
@@ -667,18 +784,41 @@ class SearchPageState extends State<SearchPage>
 
   // ── Recent searches ───────────────────────────────────────────────────────
 
-  List<Widget> _buildRecentSearches() {
+  bool _isRecentSearchItemPlaying(RecentSearchItem item, AudioPlayerService audioService) {
+    final currentRadio = audioService.currentRadioStation;
+    if (currentRadio != null) {
+      if (_normalize(currentRadio.name) == _normalize(item.title)) {
+        return true;
+      }
+    }
+
+    final currentMedia =
+        audioService.player.sequenceState?.currentSource?.tag as MediaItem?;
+    if (currentMedia != null) {
+      final mediaTitle = _normalize(currentMedia.title);
+      final itemTitle = _normalize(item.title);
+      if (mediaTitle.isNotEmpty && mediaTitle == itemTitle) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  List<Widget> _buildRecentSearches(AudioPlayerService audioService) {
+    final scheme = Theme.of(context).colorScheme;
+
     return [
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 4),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'Recent Searches',
                 style: TextStyle(
-                  fontSize: 16,
+                  fontSize: 18,
                   fontWeight: FontWeight.w700,
                   color: Colors.white,
                   letterSpacing: -0.2,
@@ -689,14 +829,14 @@ class SearchPageState extends State<SearchPage>
                   final prefs = await SharedPreferences.getInstance();
                   await prefs.remove('recent_searches');
                   if (!mounted) return;
-                  setState(() => _recentSearches = []);
+                  setState(() => _recentSearches = <RecentSearchItem>[]);
                 },
                 child: Text(
                   'Clear',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
-                    color: Theme.of(context).colorScheme.primary,
+                    color: scheme.primary,
                   ),
                 ),
               ),
@@ -707,45 +847,76 @@ class SearchPageState extends State<SearchPage>
       SliverList(
         delegate: SliverChildBuilderDelegate(
           (context, index) {
-            final term = _recentSearches[index];
-            return InkWell(
-              onTap: () {
-                _searchController.value = TextEditingValue(
-                  text: term,
-                  selection: TextSelection.collapsed(offset: term.length),
-                );
-                setState(() => _query = term);
-                _scheduleSearchUiStateSync();
-                _debounceTimer?.cancel();
-                _runSearch(term);
-              },
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                child: Row(
-                  children: [
-                    Icon(Icons.history_rounded,
-                        size: 18, color: Colors.grey[600]),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Text(
-                        term,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w400,
+            final item = _recentSearches[index];
+            final isPlaying = _isRecentSearchItemPlaying(item, audioService);
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () {
+                    _searchController.value = TextEditingValue(
+                      text: item.title,
+                      selection: TextSelection.collapsed(offset: item.title.length),
+                    );
+                    setState(() => _query = item.title);
+                    _scheduleSearchUiStateSync();
+                    _debounceTimer?.cancel();
+                    _runSearch(item.title);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        _buildRecentSearchArtwork(item, scheme, isPlaying),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                item.title,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: isPlaying ? FontWeight.w700 : FontWeight.w600,
+                                  color: isPlaying ? scheme.primary : scheme.onSurface,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                _resolveSubtitle(item),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                        GestureDetector(
+                          onTap: () => _removeRecentSearch(item),
+                          behavior: HitTestBehavior.opaque,
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    GestureDetector(
-                      onTap: () => _removeRecentSearch(term),
-                      behavior: HitTestBehavior.opaque,
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(Icons.close_rounded,
-                            size: 16, color: Colors.grey[600]),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             );
@@ -756,22 +927,176 @@ class SearchPageState extends State<SearchPage>
     ];
   }
 
+  String? _resolveArtworkPath(RecentSearchItem item) {
+    final art = item.artwork;
+    if (art != null && art.isNotEmpty) {
+      if (art.startsWith('http://') || art.startsWith('https://')) {
+        return art;
+      }
+      final cleanPath = art.startsWith('file://') ? Uri.parse(art).path : art;
+      if (File(cleanPath).existsSync()) {
+        return cleanPath;
+      }
+    }
+
+    // 1. Try resolving cached artist image
+    final artistImage = _cachedArtistImagePath(item.title);
+    if (artistImage != null && File(artistImage).existsSync()) {
+      return artistImage;
+    }
+
+    // 2. Try resolving from library songs / artists
+    try {
+      final audioService = context.read<AudioPlayerService>();
+      final files = _libraryFiles(audioService);
+      for (final file in files) {
+        final song = _metadataCache.createSongFromFile(file);
+        if (song.albumArt.isNotEmpty) {
+          final artPath = song.albumArt.startsWith('file://')
+              ? Uri.parse(song.albumArt).path
+              : song.albumArt;
+          if (artPath.startsWith('http://') ||
+              artPath.startsWith('https://') ||
+              File(artPath).existsSync()) {
+            if (_fuzzyMatch(song.title, item.title)) {
+              return artPath;
+            }
+            if (_splitArtistNames(song.artist).any((a) => _fuzzyMatch(a, item.title))) {
+              return artPath;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  String _resolveSubtitle(RecentSearchItem item) {
+    if (item.subtitle != null && item.subtitle!.isNotEmpty) {
+      return item.subtitle!;
+    }
+    try {
+      final audioService = context.read<AudioPlayerService>();
+      final files = _libraryFiles(audioService);
+      for (final file in files) {
+        final song = _metadataCache.createSongFromFile(file);
+        if (_fuzzyMatch(song.title, item.title)) {
+          return song.artist.isNotEmpty ? song.artist : 'Song';
+        }
+        if (_splitArtistNames(song.artist).any((a) => _fuzzyMatch(a, item.title))) {
+          return 'Artist';
+        }
+      }
+    } catch (_) {}
+
+    return item.type == 'artist'
+        ? 'Artist'
+        : item.type == 'radio'
+            ? 'Radio Station'
+            : item.type == 'song'
+                ? 'Song'
+                : 'Search history';
+  }
+
+  Widget _buildRecentSearchArtwork(RecentSearchItem item, ColorScheme scheme, bool isPlaying) {
+    const double size = 54.0;
+    const double radius = 12.0;
+
+    final artPath = _resolveArtworkPath(item);
+    if (artPath != null && artPath.isNotEmpty) {
+      if (artPath.startsWith('http://') || artPath.startsWith('https://')) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: CachedNetworkImage(
+            imageUrl: artPath,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            memCacheWidth: 200,
+            memCacheHeight: 200,
+            placeholder: (_, __) => Container(
+              width: size,
+              height: size,
+              color: scheme.surfaceContainerHigh,
+            ),
+            errorWidget: (_, __, ___) =>
+                _fallbackArtworkIcon(item, scheme, size, radius, isPlaying),
+          ),
+        );
+      } else {
+        final cleanPath =
+            artPath.startsWith('file://') ? Uri.parse(artPath).path : artPath;
+        if (File(cleanPath).existsSync()) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: Image.file(
+              File(cleanPath),
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) =>
+                  _fallbackArtworkIcon(item, scheme, size, radius, isPlaying),
+            ),
+          );
+        }
+      }
+    }
+
+    return _fallbackArtworkIcon(item, scheme, size, radius, isPlaying);
+  }
+
+  Widget _fallbackArtworkIcon(
+    RecentSearchItem item,
+    ColorScheme scheme,
+    double size,
+    double radius,
+    bool isPlaying,
+  ) {
+    IconData iconData = isPlaying ? Icons.play_arrow_rounded : Icons.history_rounded;
+    final resolvedSub = _resolveSubtitle(item);
+    if (!isPlaying) {
+      if (item.type == 'artist' || resolvedSub == 'Artist') {
+        iconData = Icons.person_rounded;
+      } else if (item.type == 'radio' || resolvedSub == 'Radio Station') {
+        iconData = Icons.radio_rounded;
+      } else if (item.type == 'song' || resolvedSub != 'Search history') {
+        iconData = Icons.music_note_rounded;
+      }
+    }
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: isPlaying
+            ? scheme.primary.withValues(alpha: 0.2)
+            : scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        iconData,
+        size: 24,
+        color: isPlaying
+            ? scheme.primary
+            : scheme.onSurfaceVariant.withValues(alpha: 0.7),
+      ),
+    );
+  }
+
   // ── Tab bar ───────────────────────────────────────────────────────────────
 
   Widget _buildTabBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: TabBar(
+      child: BouncyMorphingTabBar(
         controller: _tabController,
-        tabs: const [
-          Tab(text: 'All'),
-          Tab(text: 'Artists'),
-          Tab(text: 'Songs'),
-          Tab(text: 'Radio'),
-        ],
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        labelPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 0),
+        tabs: const ['All', 'Artists', 'Songs', 'Radio'],
+        selectedIndex: _tabController.index,
+        onTabChanged: (index) {
+          setState(() {});
+        },
       ),
     );
   }
@@ -792,7 +1117,7 @@ class SearchPageState extends State<SearchPage>
         slivers: [
           if (_query.isEmpty && _searchFocus.hasFocus) ...[
             if (_recentSearches.isNotEmpty)
-              ..._buildRecentSearches()
+              ..._buildRecentSearches(audioService)
             else
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -1257,9 +1582,14 @@ class SearchPageState extends State<SearchPage>
       color: Colors.transparent,
       child: InkWell(
         onTap: () {
-          _saveRecentSearch(artist.artistName);
           final cachedArtistImagePath =
               _cachedArtistImagePath(artist.artistName);
+          _saveRecentSearch(
+            title: artist.artistName,
+            subtitle: 'Artist',
+            artwork: cachedArtistImagePath,
+            type: 'artist',
+          );
           pushMaterialPage(
             context,
             ArtistPage(
@@ -1368,7 +1698,12 @@ class SearchPageState extends State<SearchPage>
       color: Colors.transparent,
       child: InkWell(
         onTap: () {
-          _saveRecentSearch(song.title);
+          _saveRecentSearch(
+            title: song.title,
+            subtitle: song.artist,
+            artwork: song.albumArt,
+            type: 'song',
+          );
           audioService.playFileInContext(result.file, libraryFiles);
         },
         onLongPress: () {
@@ -1487,7 +1822,12 @@ class SearchPageState extends State<SearchPage>
             title: 'Play from library',
             color: Colors.deepPurple.shade300,
             onTap: () {
-              _saveRecentSearch(song.title);
+              _saveRecentSearch(
+                title: song.title,
+                subtitle: song.artist,
+                artwork: song.albumArt,
+                type: 'song',
+              );
               audioService.playFileInContext(result.file, libraryFiles);
             },
           ),
@@ -1497,7 +1837,12 @@ class SearchPageState extends State<SearchPage>
             color: Colors.tealAccent.shade400,
             onTap: () {
               final artistName = _primaryArtistName(song.artist);
-              _saveRecentSearch(artistName);
+              _saveRecentSearch(
+                title: artistName,
+                subtitle: 'Artist',
+                artwork: song.albumArt.isNotEmpty ? song.albumArt : null,
+                type: 'artist',
+              );
               pushMaterialPage(
                 context,
                 ArtistPage(
@@ -1545,19 +1890,9 @@ class SearchPageState extends State<SearchPage>
         color: const Color(0xFF1C1C1E),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: focused ? accentColor.withOpacity(0.8) : _searchBorderIdle,
+          color: focused ? accentColor : _searchBorderIdle,
           width: 1.5,
         ),
-        boxShadow: focused
-            ? [
-                BoxShadow(
-                  color: accentColor.withOpacity(0.25),
-                  blurRadius: 12,
-                  spreadRadius: 0,
-                  offset: const Offset(0, 2),
-                ),
-              ]
-            : null,
       ),
       child: Row(
         children: [
@@ -1674,7 +2009,15 @@ class SearchPageState extends State<SearchPage>
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => _playLocalMatch(track, audioService),
+        onTap: () {
+          _saveRecentSearch(
+            title: track.trackName,
+            subtitle: track.artistName,
+            artwork: track.artworkUrl,
+            type: 'song',
+          );
+          _playLocalMatch(track, audioService);
+        },
         onLongPress: () {
           final settings = Provider.of<SettingsModel>(context, listen: false);
           if (settings.hapticsEnabled && settings.hapticsOnLongPress) {
@@ -1777,7 +2120,12 @@ class SearchPageState extends State<SearchPage>
             title: 'Play from library',
             color: Theme.of(context).colorScheme.primary,
             onTap: () {
-              _saveRecentSearch(track.trackName);
+              _saveRecentSearch(
+                title: track.trackName,
+                subtitle: track.artistName,
+                artwork: track.artworkUrl,
+                type: 'song',
+              );
               _playLocalMatch(track, audioService);
             },
           ),
@@ -1818,7 +2166,12 @@ class SearchPageState extends State<SearchPage>
             _showSnackBar(blockReason);
             return;
           }
-          _saveRecentSearch(station.name);
+          _saveRecentSearch(
+            title: station.name,
+            subtitle: 'Radio Station',
+            artwork: station.artworkUrl,
+            type: 'radio',
+          );
           audioService.playRadioStation(station);
         },
         splashColor: _splashColor,

@@ -52,10 +52,56 @@ class SlidingPlayer extends StatefulWidget {
   State<SlidingPlayer> createState() => _SlidingPlayerState();
 }
 
+void _noOp() {}
+
+class _DragSafeButton extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onPressed;
+
+  const _DragSafeButton({required this.child, this.onPressed});
+
+  @override
+  State<_DragSafeButton> createState() => _DragSafeButtonState();
+}
+
+class _DragSafeButtonState extends State<_DragSafeButton> {
+  Offset? _startPos;
+  bool _isCancelled = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (event) {
+        _startPos = event.position;
+        _isCancelled = false;
+      },
+      onPointerMove: (event) {
+        if (_startPos != null && !_isCancelled) {
+          final dy = (event.position.dy - _startPos!.dy).abs();
+          final dx = (event.position.dx - _startPos!.dx).abs();
+          if (dy > 6.0 || dx > 10.0) {
+            _isCancelled = true;
+          }
+        }
+      },
+      onPointerUp: (event) {
+        if (!_isCancelled && widget.onPressed != null) {
+          widget.onPressed!();
+        }
+      },
+      child: AbsorbPointer(
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 class _SlidingPlayerState extends State<SlidingPlayer> {
 
 
   void _handleDragUpdate(DragUpdateDetails details) {
+    FocusManager.instance.primaryFocus?.unfocus();
     final delta = details.delta.dy;
     final screenHeight = MediaQuery.of(context).size.height;
     if (screenHeight > 0) {
@@ -65,11 +111,11 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
 
   void _handleDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity > 300) {
+    if (velocity > 250) {
       widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
-    } else if (velocity < -300) {
+    } else if (velocity < -250) {
       widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
-    } else if (widget.controller.value < 0.5) {
+    } else if (widget.controller.value < 0.8) {
       widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
     } else {
       widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
@@ -121,16 +167,15 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
         (state, media) => (state, media),
       ).asBroadcastStream(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData ||
-            snapshot.data?.$1.processingState == ProcessingState.idle ||
-            snapshot.data?.$2 == null) {
+        final isRadio = audioService.isRadioPlaying;
+        final radio = audioService.currentRadioStation;
+        final metadata = snapshot.data?.$2 ?? audioService.currentMedia;
+
+        if (metadata == null && radio == null) {
           return const SizedBox.shrink();
         }
 
-        final isRadio = audioService.isRadioPlaying;
-        final radio = audioService.currentRadioStation;
         final isPlaying = snapshot.data?.$1.playing ?? false;
-        final metadata = snapshot.data?.$2;
 
         final isLiked = !isRadio
             ? audioService.isLiked
@@ -215,7 +260,10 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
 
             return GestureDetector(
               onTap: t == 0.0
-                  ? () => widget.controller.animateTo(1.0, curve: Curves.easeOutCubic)
+                  ? () {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
+                    }
                   : null,
               onVerticalDragUpdate: _handleDragUpdate,
               onVerticalDragEnd: _handleDragEnd,
@@ -223,7 +271,29 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
               child: Container(
                 decoration: BoxDecoration(
                   borderRadius: radius,
-                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  color: Color.lerp(
+                    Theme.of(context).colorScheme.surfaceContainerHighest,
+                    Theme.of(context).colorScheme.surfaceContainerHigh,
+                    t,
+                  ),
+                  border: Border(
+                    top: BorderSide(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .outlineVariant
+                          .withValues(alpha: (1.0 - t) * 0.45),
+                      width: 1.0,
+                    ),
+                  ),
+                  boxShadow: t < 0.5
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: (1.0 - t * 2.0) * 0.4),
+                            blurRadius: 16.0,
+                            offset: const Offset(0, -4),
+                          ),
+                        ]
+                      : null,
                 ),
                 child: ClipRRect(
                   borderRadius: radius,
@@ -308,10 +378,7 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                                       ),
                                     ),
                                   ),
-                                  VoxelLikeButton(
-                                    isLiked: isLiked,
-                                    iconSize: 24.0,
-                                    color: Colors.white,
+                                  _DragSafeButton(
                                     onPressed: () {
                                       _triggerHapticLike();
                                       if (isRadio && radio != null) {
@@ -328,15 +395,24 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                                         audioService.toggleLike();
                                       }
                                     },
+                                    child: VoxelLikeButton(
+                                      isLiked: isLiked,
+                                      iconSize: 24.0,
+                                      color: Colors.white,
+                                      onPressed: () {},
+                                    ),
                                   ),
-                                  IconButton(
-                                    icon: Icon(isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                                    color: Theme.of(context).colorScheme.onSurface,
-                                    iconSize: 30,
+                                  _DragSafeButton(
                                     onPressed: () {
                                       _triggerHapticPlayPause();
                                       audioService.playPause();
                                     },
+                                    child: IconButton(
+                                      icon: Icon(isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                                      color: Theme.of(context).colorScheme.onSurface,
+                                      iconSize: 30,
+                                      onPressed: () {},
+                                    ),
                                   ),
                                   SizedBox(width: metrics.miniPlayerHeight * 0.16),
                                 ],
@@ -369,14 +445,45 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                           child: Opacity(
                             opacity: fullScreenOpacity,
                             child: RepaintBoundary(
-                              child: SingleChildScrollView(
-                                physics: const ClampingScrollPhysics(),
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    minHeight: (screenHeight - (expandedTop + expandedSize + 8.0) - (bottomInset + 16.0)).clamp(0.0, double.infinity),
-                                  ),
-                                  child: Center(
-                                    child: _buildControls(context),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onVerticalDragEnd: (details) {
+                                  final velocity = details.primaryVelocity ?? 0;
+                                  if (velocity > 250) {
+                                    FocusManager.instance.primaryFocus?.unfocus();
+                                    widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
+                                  } else {
+                                    _handleDragEnd(details);
+                                  }
+                                },
+                                child: NotificationListener<ScrollNotification>(
+                                  onNotification: (notification) {
+                                    if (notification is OverscrollNotification &&
+                                        notification.overscroll < 0) {
+                                      FocusManager.instance.primaryFocus?.unfocus();
+                                      widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
+                                    } else if (notification is ScrollUpdateNotification &&
+                                        notification.scrollDelta != null &&
+                                        notification.scrollDelta! < -8 &&
+                                        notification.metrics.pixels <= 0) {
+                                      FocusManager.instance.primaryFocus?.unfocus();
+                                      widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
+                                    }
+                                    return false;
+                                  },
+                                  child: SingleChildScrollView(
+                                    physics: const ClampingScrollPhysics(),
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        minHeight: (screenHeight -
+                                                (expandedTop + expandedSize + 8.0) -
+                                                (bottomInset + 16.0))
+                                            .clamp(0.0, double.infinity),
+                                      ),
+                                      child: Center(
+                                        child: _buildControls(context),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -421,7 +528,9 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                           height: 3,
                           child: Opacity(
                             opacity: miniPlayerOpacity,
-                            child: _buildMiniProgressBar(context, audioService, Theme.of(context)),
+                            child: RepaintBoundary(
+                              child: _buildMiniProgressBar(context, audioService, Theme.of(context)),
+                            ),
                           ),
                         ),
                     ],
@@ -799,10 +908,7 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      VoxelLikeButton(
-                        isLiked: isLiked,
-                        iconSize: 28.0,
-                        color: Colors.white.withOpacity(0.8),
+                      _DragSafeButton(
                         onPressed: () {
                           _triggerHapticLike();
                           if (isRadio && radio != null) {
@@ -819,6 +925,12 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                             audioService.toggleLike();
                           }
                         },
+                        child: VoxelLikeButton(
+                          isLiked: isLiked,
+                          iconSize: 28.0,
+                          color: Colors.white.withOpacity(0.8),
+                          onPressed: () {},
+                        ),
                       ),
                     ],
                   ),
@@ -845,9 +957,13 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
             },
           ),
           const SizedBox(height: 20),
-          const _PlayerProgressBar(),
+          const RepaintBoundary(
+            child: _PlayerProgressBar(),
+          ),
           const SizedBox(height: 20),
-          const _PlayerPlaybackControls(),
+          const RepaintBoundary(
+            child: _PlayerPlaybackControls(),
+          ),
         ],
       ),
     );
@@ -2072,24 +2188,27 @@ class _PlayerPlaybackControls extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                VoxelPlayerControlButton(
-                  isActive: !isRadio && audioService.isShuffling,
+                _DragSafeButton(
                   onPressed: isRadio
                       ? null
                       : () {
                           _triggerHapticTap(context);
                           audioService.toggleShuffle();
                         },
-                  child: Padding(
-                    padding: const EdgeInsets.all(12.0),
-                    child: Icon(
-                      Icons.shuffle,
-                      color: isRadio
-                          ? Colors.grey.shade600
-                          : audioService.isShuffling
-                              ? Theme.of(context).colorScheme.primary
-                              : Colors.grey.shade400,
-                      size: 28,
+                  child: VoxelPlayerControlButton(
+                    isActive: !isRadio && audioService.isShuffling,
+                    onPressed: () {},
+                    child: Padding(
+                      padding: const EdgeInsets.all(12.0),
+                      child: Icon(
+                        Icons.shuffle,
+                        color: isRadio
+                            ? Colors.grey.shade600
+                            : audioService.isShuffling
+                                ? Theme.of(context).colorScheme.primary
+                                : Colors.grey.shade400,
+                        size: 28,
+                      ),
                     ),
                   ),
                 ),
@@ -2097,71 +2216,83 @@ class _PlayerPlaybackControls extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    VoxelPlayerControlButton(
+                    _DragSafeButton(
                       onPressed: isRadio
                           ? null
                           : () {
                               _triggerHapticTap(context);
                               audioService.player.seekToPrevious();
                             },
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 12.0),
-                        child: Icon(
-                          Icons.skip_previous,
-                          color: Colors.white,
-                          size: 36,
+                      child: const VoxelPlayerControlButton(
+                        onPressed: _noOp,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 12.0),
+                          child: Icon(
+                            Icons.skip_previous,
+                            color: Colors.white,
+                            size: 36,
+                          ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 16),
-                    VoxelPlayPauseButton(
-                      isPlaying: playing,
-                      isCookieEnabled: settings.cookiePlayPauseEnabled,
-                      size: 72.0,
+                    _DragSafeButton(
                       onPressed: () {
                         _triggerHapticPlayPause(context);
                         audioService.playPause();
                       },
+                      child: VoxelPlayPauseButton(
+                        isPlaying: playing,
+                        isCookieEnabled: settings.cookiePlayPauseEnabled,
+                        size: 72.0,
+                        onPressed: () {},
+                      ),
                     ),
                     const SizedBox(width: 16),
-                    VoxelPlayerControlButton(
+                    _DragSafeButton(
                       onPressed: isRadio
                           ? null
                           : () {
                               _triggerHapticTap(context);
                               audioService.player.seekToNext();
                             },
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 12.0),
-                        child: Icon(
-                          Icons.skip_next,
-                          color: Colors.white,
-                          size: 36,
+                      child: const VoxelPlayerControlButton(
+                        onPressed: _noOp,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8.0, vertical: 12.0),
+                          child: Icon(
+                            Icons.skip_next,
+                            color: Colors.white,
+                            size: 36,
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
-                VoxelPlayerControlButton(
-                  isActive: !isRadio && audioService.loopMode != LoopMode.off,
+                _DragSafeButton(
                   onPressed: isRadio
                       ? null
                       : () {
                           _triggerHapticTap(context);
                           audioService.cycleRepeatMode();
                         },
-                  child: Padding(
-                    padding: const EdgeInsets.all(12.0),
-                    child: Icon(
-                      audioService.loopMode == LoopMode.one
-                          ? Icons.repeat_one
-                          : Icons.repeat,
-                      color: isRadio
-                          ? Colors.grey.shade600
-                          : audioService.loopMode != LoopMode.off
-                              ? Theme.of(context).colorScheme.primary
-                              : Colors.grey.shade400,
-                      size: 28,
+                  child: VoxelPlayerControlButton(
+                    isActive: !isRadio && audioService.loopMode != LoopMode.off,
+                    onPressed: () {},
+                    child: Padding(
+                      padding: const EdgeInsets.all(12.0),
+                      child: Icon(
+                        audioService.loopMode == LoopMode.one
+                            ? Icons.repeat_one
+                            : Icons.repeat,
+                        color: isRadio
+                            ? Colors.grey.shade600
+                            : audioService.loopMode != LoopMode.off
+                                ? Theme.of(context).colorScheme.primary
+                                : Colors.grey.shade400,
+                        size: 28,
+                      ),
                     ),
                   ),
                 ),

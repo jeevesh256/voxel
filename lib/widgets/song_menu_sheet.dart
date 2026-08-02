@@ -428,6 +428,9 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                               activeColor: scheme.primaryContainer,
                               onTap: () {
                                 if (_activeTab != 0) {
+                                  setState(() {
+                                    _activeTab = 0;
+                                  });
                                   _pageController.animateToPage(
                                     0,
                                     duration: const Duration(milliseconds: 250),
@@ -461,6 +464,9 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                               activeColor: scheme.primaryContainer,
                               onTap: () {
                                 if (_activeTab != 1) {
+                                  setState(() {
+                                    _activeTab = 1;
+                                  });
                                   _pageController.animateToPage(
                                     1,
                                     duration: const Duration(milliseconds: 250),
