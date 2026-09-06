@@ -199,6 +199,15 @@ class SettingsPage extends StatelessWidget {
                         ),
                       ),
                       SwitchListTile(
+                        title: const Text('Dynamic App Theme from Song'),
+                        subtitle: const Text(
+                          'Extract color scheme from playing song art to dynamically theme the entire app interface',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        value: settings.dynamicThemeFromSong,
+                        onChanged: (val) => settings.setDynamicThemeFromSong(val),
+                      ),
+                      SwitchListTile(
                         title: const Text('Hide Nav Bar Pill When Active'),
                         subtitle: const Text(
                           'Only show navigation pill while dragging between bottom bar tabs',

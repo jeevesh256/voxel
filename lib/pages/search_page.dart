@@ -1001,7 +1001,10 @@ class SearchPageState extends State<SearchPage>
 
   Widget _buildRecentSearchArtwork(RecentSearchItem item, ColorScheme scheme, bool isPlaying) {
     const double size = 54.0;
-    const double radius = 12.0;
+    final resolvedSub = _resolveSubtitle(item);
+    final double radius = (item.type == 'artist' || resolvedSub == 'Artist')
+        ? size / 2
+        : ((item.type == 'radio' || resolvedSub == 'Radio Station') ? 18.0 : 12.0);
 
     final artPath = _resolveArtworkPath(item);
     if (artPath != null && artPath.isNotEmpty) {

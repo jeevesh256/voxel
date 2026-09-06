@@ -109,10 +109,11 @@ class _PlayerThemeWrapperState extends State<PlayerThemeWrapper> {
         return;
       }
 
+      // Downsample aggressively (48x48) for high performance palette extraction without lag
       final palette = await PaletteGenerator.fromImageProvider(
-        ResizeImage(provider, width: 128, height: 128),
-        maximumColorCount: 24,
-      ).timeout(const Duration(seconds: 4));
+        ResizeImage(provider, width: 48, height: 48),
+        maximumColorCount: 12,
+      ).timeout(const Duration(milliseconds: 1500));
 
       Color? extractedColor;
       final List<PaletteColor> candidates = List.from(palette.paletteColors);

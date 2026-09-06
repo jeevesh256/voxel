@@ -42,6 +42,7 @@ class SettingsModel extends ChangeNotifier {
   static const String _kHapticsOnSliderScrubbingKey = 'haptics_on_slider_scrubbing';
   static const String _kCookiePlayPauseEnabledKey = 'cookie_play_pause_enabled';
   static const String _kHideNavBarPillWhenActiveKey = 'hide_nav_bar_pill_when_active';
+  static const String _kDynamicThemeFromSongKey = 'dynamic_theme_from_song';
   static const String _kSourcePathsKey = 'source_paths';
   static const String _kWebdavServersKey = 'webdav_servers';
   static const String _kJellyfinServersKey = 'jellyfin_servers';
@@ -71,6 +72,7 @@ class SettingsModel extends ChangeNotifier {
   bool _hapticsOnSliderScrubbing = true;
   bool _cookiePlayPauseEnabled = false;
   bool _hideNavBarPillWhenActive = false;
+  bool _dynamicThemeFromSong = false;
   List<String> _sourcePaths = List.from(defaultSourcePaths);
   List<WebdavServerConfig> _webdavServers = [];
   List<JellyfinServerConfig> _jellyfinServers = [];
@@ -90,6 +92,7 @@ class SettingsModel extends ChangeNotifier {
   bool get hapticsOnSliderScrubbing => _hapticsOnSliderScrubbing;
   bool get cookiePlayPauseEnabled => _cookiePlayPauseEnabled;
   bool get hideNavBarPillWhenActive => _hideNavBarPillWhenActive;
+  bool get dynamicThemeFromSong => _dynamicThemeFromSong;
   List<String> get sourcePaths => List.unmodifiable(_sourcePaths);
   List<WebdavServerConfig> get webdavServers => List.unmodifiable(_webdavServers);
   List<JellyfinServerConfig> get jellyfinServers => List.unmodifiable(_jellyfinServers);
@@ -106,6 +109,7 @@ class SettingsModel extends ChangeNotifier {
     _hapticsOnSliderScrubbing = prefs.getBool(_kHapticsOnSliderScrubbingKey) ?? true;
     _cookiePlayPauseEnabled = prefs.getBool(_kCookiePlayPauseEnabledKey) ?? false;
     _hideNavBarPillWhenActive = prefs.getBool(_kHideNavBarPillWhenActiveKey) ?? false;
+    _dynamicThemeFromSong = prefs.getBool(_kDynamicThemeFromSongKey) ?? false;
     final accentVal = prefs.getInt(_kAccentColorKey);
     if (accentVal != null) {
       _accentColor = Color(accentVal);
@@ -206,6 +210,12 @@ class SettingsModel extends ChangeNotifier {
   void setHideNavBarPillWhenActive(bool value) {
     _hideNavBarPillWhenActive = value;
     _saveBool(_kHideNavBarPillWhenActiveKey, value);
+    notifyListeners();
+  }
+
+  void setDynamicThemeFromSong(bool value) {
+    _dynamicThemeFromSong = value;
+    _saveBool(_kDynamicThemeFromSongKey, value);
     notifyListeners();
   }
 

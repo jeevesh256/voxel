@@ -137,7 +137,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
     _playlistHandler.setQueueManager(this);
     _metadataCache.initialize();
-    _initOfflineFiles();
+    initOfflineFiles();
     _loadLikedTracks();
     _loadRecentlyPlayed();
 
@@ -349,7 +349,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   bool isFileLiked(String path) => _likedTracks.contains(path);
 
 
-  Future<void> _initOfflineFiles() async {
+  Future<void> initOfflineFiles() async {
     try {
       final storageService = StorageService();
       final entities = await storageService.getAudioFiles();
@@ -1447,14 +1447,18 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     if (_currentArtistName != null) return _currentArtistName;
     if (_currentPlaylistId == null) return null;
     
-    // Map playlist IDs to display names
+    // Check custom playlists
+    if (_customPlaylists.containsKey(_currentPlaylistId)) {
+      return _customPlaylists[_currentPlaylistId]!.name;
+    }
+
+    // Map special playlist IDs to display names
     final playlistNames = {
       'liked': 'Liked Songs',
       'offline': 'Offline',
-      // Add other playlist mappings here
     };
     
-    return playlistNames[_currentPlaylistId] ?? 'Library';
+    return playlistNames[_currentPlaylistId] ?? _currentPlaylistId;
   }
 
   String? get currentPlaylistId => _currentPlaylistId;

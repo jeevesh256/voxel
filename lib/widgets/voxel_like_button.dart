@@ -4,7 +4,7 @@ import 'package:flutter/physics.dart';
 
 class VoxelLikeButton extends StatefulWidget {
   final bool isLiked;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final double iconSize;
   final Color? color;
   final Color? activeColor;
@@ -12,7 +12,7 @@ class VoxelLikeButton extends StatefulWidget {
   const VoxelLikeButton({
     Key? key,
     required this.isLiked,
-    required this.onPressed,
+    this.onPressed,
     this.iconSize = 24.0,
     this.color,
     this.activeColor,
@@ -70,9 +70,9 @@ class _VoxelLikeButtonState extends State<VoxelLikeButton> with SingleTickerProv
     final activeColor = widget.activeColor ?? Theme.of(context).colorScheme.primary;
     final color = widget.color ?? Colors.white.withOpacity(0.8);
 
-    return GestureDetector(
-      onTap: widget.onPressed,
-      behavior: HitTestBehavior.opaque,
+    final content = Container(
+      padding: const EdgeInsets.all(10.0),
+      color: Colors.transparent,
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, child) {
@@ -107,5 +107,14 @@ class _VoxelLikeButtonState extends State<VoxelLikeButton> with SingleTickerProv
         },
       ),
     );
+
+    if (widget.onPressed != null) {
+      return GestureDetector(
+        onTap: widget.onPressed,
+        behavior: HitTestBehavior.opaque,
+        child: content,
+      );
+    }
+    return content;
   }
 }

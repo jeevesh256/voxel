@@ -250,10 +250,10 @@ class _AllStationsPageState extends State<AllStationsPage> {
                             height: 52,
                             decoration: BoxDecoration(
                               color: Colors.transparent,
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(18),
                             ),
                             child: ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(18),
                               clipBehavior: Clip.antiAlias,
                               child: hasArt
                                   ? CachedNetworkImage(

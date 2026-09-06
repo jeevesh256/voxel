@@ -143,7 +143,7 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(32),
                         child: hasArt
                             ? CachedNetworkImage(
                                 imageUrl: station.artworkUrl,
@@ -311,7 +311,7 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(32),
                         child: CachedNetworkImage(
                           imageUrl: artworkUrl,
                           height: metrics.tileImageSize,
@@ -832,7 +832,11 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(
+                          (item.type == 'artist' || item.id.startsWith('artist-'))
+                              ? metrics.tileImageSize / 2
+                              : (item.type == 'radio' ? 32.0 : 12.0),
+                        ),
                         child: artworkWidget,
                       ),
                       const SizedBox(height: 12),

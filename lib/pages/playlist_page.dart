@@ -67,6 +67,13 @@ class _PlaylistPageState extends State<PlaylistPage> {
   void initState() {
     super.initState();
     _initializeCache();
+    if (widget.playlistId == 'offline') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          context.read<AudioPlayerService>().initOfflineFiles();
+        }
+      });
+    }
   }
 
   @override

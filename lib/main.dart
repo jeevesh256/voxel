@@ -23,6 +23,7 @@ import 'pages/artist_page.dart';
 import 'pages/all_stations_page.dart';
 import 'widgets/persistent_overlay.dart';
 import 'widgets/voxel_toast.dart';
+import 'widgets/player_theme_wrapper.dart';
 
 void main() async {
   // Ensure Flutter bindings are initialized
@@ -59,7 +60,7 @@ class _MyInitializerState extends State<MyInitializer> {
       await JustAudioBackground.init(
         androidNotificationChannelId: 'com.example.voxel.channel.audio',
         androidNotificationChannelName: 'Voxel Music Player',
-        androidNotificationOngoing: true,
+        androidNotificationOngoing: false,
         androidShowNotificationBadge: true,
         notificationColor: const Color(0xFF2196f3),
       );
@@ -70,7 +71,6 @@ class _MyInitializerState extends State<MyInitializer> {
 
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
-      await session.setActive(true);
 
       // Initialize services
       final playlistHandler = PlaylistHandler();
@@ -152,9 +152,31 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // Ensure audio service is initialized
-    context.read<AudioPlayerService>();
+    final audioService = context.watch<AudioPlayerService>();
     final settings = context.watch<SettingsModel>();
     final accentColor = settings.accentColor;
+
+    final currentTrack = audioService.currentTrack;
+    final artPath = currentTrack?.artUri == null
+        ? ''
+        : currentTrack!.artUri!.scheme == 'file'
+            ? currentTrack.artUri!.toFilePath()
+            : currentTrack.artUri!.toString();
+
+    if (settings.dynamicThemeFromSong) {
+      return PlayerThemeWrapper(
+        artPath: artPath,
+        fallbackColor: accentColor,
+        builder: (context, dynamicScheme, extractedColor) {
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            title: 'Voxel Music Player',
+            theme: _buildThemeData(dynamicScheme, extractedColor),
+            home: const MusicApp(),
+          );
+        },
+      );
+    }
 
     final scheme = ColorScheme.fromSeed(
       seedColor: accentColor,
@@ -164,51 +186,57 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Voxel Music Player',
-      theme: ThemeData(
-        colorScheme: scheme,
-        useMaterial3: true,
-        scaffoldBackgroundColor: scheme.surface,
-        splashColor: Colors.transparent,
-        highlightColor: Colors.transparent,
-        splashFactory: NoSplash.splashFactory,
+      theme: _buildThemeData(scheme, accentColor),
+      home: const MusicApp(),
+    );
+  }
 
-        // ── AppBar ──────────────────────────────────────────────
-        appBarTheme: AppBarTheme(
-          backgroundColor: scheme.surface,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          iconTheme: IconThemeData(color: scheme.onSurface),
-          titleTextStyle: TextStyle(
-            color: scheme.onSurface,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.3,
-          ),
-        ),
+  ThemeData _buildThemeData(ColorScheme scheme, Color primaryColor) {
+    return ThemeData(
+      colorScheme: scheme,
+      primaryColor: primaryColor,
+      useMaterial3: true,
+      scaffoldBackgroundColor: scheme.surface,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      splashFactory: NoSplash.splashFactory,
 
-        navigationBarTheme: NavigationBarThemeData(
-          backgroundColor: scheme.surfaceContainer,
-          indicatorColor: Colors.transparent,
-          iconTheme: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) {
-              return IconThemeData(color: scheme.primary, size: 24);
-            }
-            return IconThemeData(color: scheme.onSurfaceVariant.withOpacity(0.7), size: 24);
-          }),
-          labelTextStyle: WidgetStateProperty.resolveWith((states) {
-            final base = TextStyle(fontSize: 11, color: scheme.onSurfaceVariant.withOpacity(0.7));
-            if (states.contains(WidgetState.selected)) {
-              return base.copyWith(
-                color: scheme.primary,
-                fontWeight: FontWeight.w600,
-              );
-            }
-            return base;
-          }),
-          elevation: 0,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      appBarTheme: AppBarTheme(
+        backgroundColor: scheme.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        iconTheme: IconThemeData(color: scheme.onSurface),
+        titleTextStyle: TextStyle(
+          color: scheme.onSurface,
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.3,
         ),
+      ),
+
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: scheme.surfaceContainer,
+        indicatorColor: Colors.transparent,
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return IconThemeData(color: scheme.primary, size: 24);
+          }
+          return IconThemeData(color: scheme.onSurfaceVariant.withOpacity(0.7), size: 24);
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final base = TextStyle(fontSize: 11, color: scheme.onSurfaceVariant.withOpacity(0.7));
+          if (states.contains(WidgetState.selected)) {
+            return base.copyWith(
+              color: scheme.primary,
+              fontWeight: FontWeight.w600,
+            );
+          }
+          return base;
+        }),
+        elevation: 0,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      ),
 
         // ── Bottom Sheet ───────────────────────────────────────
         bottomSheetTheme: BottomSheetThemeData(
@@ -291,10 +319,8 @@ class MyApp extends StatelessWidget {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         ),
-      ),
-      home: const MusicApp(),
-    );
-  }
+      );
+    }
 }
 
 Future<void> logToFile(String message) async {
@@ -320,7 +346,7 @@ class MusicApp extends StatefulWidget {
   State<MusicApp> createState() => _MusicAppState();
 }
 
-class _MusicAppState extends State<MusicApp> {
+class _MusicAppState extends State<MusicApp> with WidgetsBindingObserver {
   static const _backChannel = MethodChannel('com.example.voxel/back_navigation');
   late int _selectedIndex;
   final _searchKey = GlobalKey<SearchPageState>();
@@ -362,6 +388,7 @@ class _MusicAppState extends State<MusicApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _selectedIndex = widget.initialIndex;
     _navigatorObservers = List.generate(
       _navigatorKeys.length,
@@ -395,7 +422,18 @@ class _MusicAppState extends State<MusicApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      try {
+        final audioService = context.read<AudioPlayerService>();
+        audioService.player.stop();
+      } catch (_) {}
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _radioErrorSub?.cancel();
     super.dispose();
   }

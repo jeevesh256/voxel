@@ -799,6 +799,8 @@ class LibraryPageState extends State<LibraryPage>
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 13,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),

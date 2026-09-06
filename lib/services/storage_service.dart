@@ -42,9 +42,17 @@ class StorageService {
 
   Future<bool> _requestPermissions() async {
     if (Platform.isAndroid) {
-      final storageStatus = await Permission.storage.request();
-      final audioStatus = await Permission.audio.request();
-      return storageStatus.isGranted || audioStatus.isGranted;
+      final audioStatus = await Permission.audio.status;
+      if (audioStatus.isGranted) return true;
+      final storageStatus = await Permission.storage.status;
+      if (storageStatus.isGranted) return true;
+
+      // Request audio permission first
+      final reqAudio = await Permission.audio.request();
+      if (reqAudio.isGranted) return true;
+      
+      final reqStorage = await Permission.storage.request();
+      return reqStorage.isGranted;
     }
     return true;
   }

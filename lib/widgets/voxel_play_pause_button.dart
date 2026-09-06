@@ -159,6 +159,7 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
 
   void _onPointerUp(PointerUpEvent event) {
     _longPressTimer?.cancel();
+    if (!mounted) return;
 
     final double defaultProg = _defaultProgress;
     if (!_showMorph) {
@@ -172,6 +173,7 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
 
   void _onPointerCancel(PointerCancelEvent event) {
     _longPressTimer?.cancel();
+    if (!mounted) return;
     
     // Just restore to the default shape
     const desc = SpringDescription(mass: 1.0, stiffness: 180.0, damping: 22.0);

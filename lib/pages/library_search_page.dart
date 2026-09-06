@@ -611,7 +611,7 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
                 child: Row(
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(18),
                       child: SizedBox(
                         width: 52,
                         height: 52,

@@ -248,7 +248,7 @@ class _FavouriteRadiosPageState extends State<FavouriteRadiosPage> {
                           return ListTile(
                             leading: hasArt
                                 ? ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(18),
                                     child: Image.network(
                                       radio.artworkUrl,
                                       width: 48,

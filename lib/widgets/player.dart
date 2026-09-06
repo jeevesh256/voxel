@@ -105,17 +105,20 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
     final delta = details.delta.dy;
     final screenHeight = MediaQuery.of(context).size.height;
     if (screenHeight > 0) {
-      widget.controller.value -= delta / screenHeight;
+      widget.controller.value =
+          (widget.controller.value - delta / screenHeight).clamp(0.0, 1.0);
     }
   }
 
   void _handleDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity > 250) {
+    if (velocity > 150) {
+      FocusManager.instance.primaryFocus?.unfocus();
       widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
-    } else if (velocity < -250) {
+    } else if (velocity < -150) {
       widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
-    } else if (widget.controller.value < 0.8) {
+    } else if (widget.controller.value < 0.6) {
+      FocusManager.instance.primaryFocus?.unfocus();
       widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
     } else {
       widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
@@ -399,7 +402,6 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                                       isLiked: isLiked,
                                       iconSize: 24.0,
                                       color: Colors.white,
-                                      onPressed: () {},
                                     ),
                                   ),
                                   _DragSafeButton(
@@ -447,24 +449,12 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                             child: RepaintBoundary(
                               child: GestureDetector(
                                 behavior: HitTestBehavior.translucent,
-                                onVerticalDragEnd: (details) {
-                                  final velocity = details.primaryVelocity ?? 0;
-                                  if (velocity > 250) {
-                                    FocusManager.instance.primaryFocus?.unfocus();
-                                    widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
-                                  } else {
-                                    _handleDragEnd(details);
-                                  }
-                                },
+                                onVerticalDragUpdate: _handleDragUpdate,
+                                onVerticalDragEnd: _handleDragEnd,
                                 child: NotificationListener<ScrollNotification>(
                                   onNotification: (notification) {
                                     if (notification is OverscrollNotification &&
-                                        notification.overscroll < 0) {
-                                      FocusManager.instance.primaryFocus?.unfocus();
-                                      widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
-                                    } else if (notification is ScrollUpdateNotification &&
-                                        notification.scrollDelta != null &&
-                                        notification.scrollDelta! < -8 &&
+                                        notification.overscroll < 0 &&
                                         notification.metrics.pixels <= 0) {
                                       FocusManager.instance.primaryFocus?.unfocus();
                                       widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
@@ -929,7 +919,6 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                           isLiked: isLiked,
                           iconSize: 28.0,
                           color: Colors.white.withOpacity(0.8),
-                          onPressed: () {},
                         ),
                       ),
                     ],
@@ -2236,17 +2225,14 @@ class _PlayerPlaybackControls extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 16),
-                    _DragSafeButton(
+                    VoxelPlayPauseButton(
+                      isPlaying: playing,
+                      isCookieEnabled: settings.cookiePlayPauseEnabled,
+                      size: 72.0,
                       onPressed: () {
                         _triggerHapticPlayPause(context);
                         audioService.playPause();
                       },
-                      child: VoxelPlayPauseButton(
-                        isPlaying: playing,
-                        isCookieEnabled: settings.cookiePlayPauseEnabled,
-                        size: 72.0,
-                        onPressed: () {},
-                      ),
                     ),
                     const SizedBox(width: 16),
                     _DragSafeButton(
