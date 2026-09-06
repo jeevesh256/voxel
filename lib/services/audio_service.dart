@@ -66,7 +66,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   static const String _hiddenRadiosKey = 'hidden_radios';
   static const String _customPlaylistsKey = 'custom_playlists';
   static const String _recentlyPlayedKey = 'recently_played_playlists';
-  late SharedPreferences _prefs;
+  SharedPreferences? _prefs;  // nullable — safe before async init completes
+  bool _recentlyPlayedDirty = false; // true when in-memory data needs persisting
+  DateTime? _lastSaveTime;           // throttle: save at most every 10 seconds
   final SongMetadataCache _metadataCache = SongMetadataCache();
 
   int _playSessionId = 0;
@@ -141,16 +143,120 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _loadLikedTracks();
     _loadRecentlyPlayed();
 
-    // Reset confirmation flag when song changes so new songs start fresh
+    // Track active song when index changes
+    // Also reset the position tracker so the new track starts accumulating from zero
+    Duration lastPos = Duration.zero;
     _player.currentIndexStream.listen((index) {
       if (index != null) {
         _durationConfirmedReal = false; // New song — treat next 180000ms as tag estimate, not rejection target
+        // Reset position so we don't carry over stale lastPos from previous track
+        lastPos = Duration.zero;
+
+        // Log individual song item if playing a song track
+        final media = _player.sequence != null && index < _player.sequence!.length
+            ? _player.sequence![index].tag as MediaItem?
+            : null;
+        if (media != null && _currentRadioStation == null) {
+          String artString = '';
+          if (media.artUri != null) {
+            artString = media.artUri!.scheme == 'file' ? media.artUri!.toFilePath() : media.artUri!.toString();
+          }
+          // Use _registerSongPlay so we never clobber accumulated durationSeconds
+          _registerSongPlay(media.id, media.title, media.artist ?? '', artString);
+        }
+
         notifyListeners();
       }
     });
 
     _player.shuffleModeEnabledStream.listen((enabled) {
       notifyListeners();
+    });
+
+    // Accumulate actual listening duration for the active song or radio station.
+    // lastPos is declared above so currentIndexStream can reset it on track change.
+    // KEY: we track in milliseconds internally and only advance lastPos when we
+    // successfully accumulate >= 1 full second. This prevents sub-second ticks from
+    // eating fractional time (the root cause of "0 mins" showing despite listening).
+    _player.positionStream.listen((pos) {
+      if (_player.playing) {
+        if (pos > lastPos) {
+          final deltaMs = (pos - lastPos).inMilliseconds;
+          final deltaSeconds = deltaMs ~/ 1000; // whole seconds only
+
+          if (deltaSeconds > 0 && deltaSeconds <= 10) {
+            // We have at least 1 full second to record
+            final activeMedia = currentTrack;
+            final activeRadio = _currentRadioStation;
+            final activeId = activeRadio != null ? activeRadio.id : activeMedia?.id;
+            final activeType = activeRadio != null ? 'radio' : 'song';
+
+            if (activeId != null && activeId.isNotEmpty) {
+              int targetIdx = _recentlyPlayedItems.indexWhere((i) => i.type == activeType && i.id == activeId);
+
+              // If item not yet in list, auto-insert with durationSeconds = 0
+              if (targetIdx == -1) {
+                final newTitle = activeRadio != null ? activeRadio.name : (activeMedia?.title ?? 'Unknown Track');
+                final newSubtitle = activeRadio != null ? activeRadio.genre : (activeMedia?.artist ?? '');
+                final newArt = activeRadio != null
+                    ? activeRadio.artworkUrl
+                    : (activeMedia?.artUri?.scheme == 'file'
+                        ? activeMedia!.artUri!.toFilePath()
+                        : (activeMedia?.artUri?.toString() ?? ''));
+                _recentlyPlayedItems.insert(
+                  0,
+                  RecentlyPlayedItem(
+                    type: activeType,
+                    id: activeId,
+                    title: newTitle,
+                    subtitle: newSubtitle,
+                    artwork: newArt,
+                    timestamp: DateTime.now().millisecondsSinceEpoch,
+                    radioStation: activeRadio,
+                    playCount: 1,
+                    durationSeconds: 0,
+                  ),
+                );
+                targetIdx = 0;
+              }
+
+              // Accumulate whole seconds; carry over remaining ms via lastPos
+              final target = _recentlyPlayedItems[targetIdx];
+              _recentlyPlayedItems[targetIdx] = RecentlyPlayedItem(
+                type: target.type,
+                id: target.id,
+                title: target.title,
+                subtitle: target.subtitle,
+                artwork: target.artwork,
+                timestamp: target.timestamp,
+                radioStation: target.radioStation,
+                playCount: target.playCount,
+                durationSeconds: (target.durationSeconds ?? 0) + deltaSeconds,
+              );
+              _saveRecentlyPlayed();
+              notifyListeners();
+
+              // Advance lastPos by exactly the whole seconds we consumed,
+              // leaving sub-second remainder for the next tick to pick up
+              lastPos = lastPos + Duration(seconds: deltaSeconds);
+            } else {
+              // No active track to log yet — just sync lastPos
+              lastPos = pos;
+            }
+          } else if (deltaSeconds > 10) {
+            // Big jump (seek forward) — just sync without counting
+            lastPos = pos;
+          }
+          // If deltaSeconds == 0 (sub-second tick), do NOT advance lastPos so
+          // the milliseconds accumulate until we cross a full second boundary
+        } else {
+          // pos <= lastPos means seek backward or reset — resync
+          lastPos = pos;
+        }
+      } else {
+        // Paused — sync lastPos so resuming picks up from exactly where we stopped
+        lastPos = pos;
+      }
     });
 
     _player.playerStateStream.listen((state) {
@@ -221,7 +327,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       _appDocsPath = dir.path;
     } catch (_) {}
     _prefs = await SharedPreferences.getInstance();
-    final cached = _prefs.getStringList(_recentlyPlayedKey) ?? [];
+    final cached = _prefs!.getStringList(_recentlyPlayedKey) ?? [];
     _recentlyPlayedItems.clear();
     for (final itemJson in cached) {
       try {
@@ -230,12 +336,32 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         debugPrint('Error loading recently played item: $e');
       }
     }
+    // Flush any writes that arrived before init completed
+    if (_recentlyPlayedDirty) {
+      await _flushRecentlyPlayed();
+    }
     notifyListeners();
   }
 
   Future<void> _saveRecentlyPlayed() async {
+    // Mark data as dirty; actual write is throttled to avoid per-second I/O hammering
+    _recentlyPlayedDirty = true;
+    final now = DateTime.now();
+    if (_prefs == null) return; // not yet initialized — dirty flag ensures flush after init
+    if (_lastSaveTime != null && now.difference(_lastSaveTime!).inSeconds < 10) {
+      return; // throttle: skip if we saved within the last 10 seconds
+    }
+    await _flushRecentlyPlayed();
+  }
+
+  /// Unconditionally writes current in-memory state to SharedPreferences.
+  /// Call this on significant events (play count change, track start, app pause).
+  Future<void> _flushRecentlyPlayed() async {
+    if (_prefs == null) return;
     final encoded = _recentlyPlayedItems.map((item) => jsonEncode(item.toJson())).toList();
-    await _prefs.setStringList(_recentlyPlayedKey, encoded);
+    await _prefs!.setStringList(_recentlyPlayedKey, encoded);
+    _recentlyPlayedDirty = false;
+    _lastSaveTime = DateTime.now();
   }
 
   String? _currentPlaylistId;
@@ -355,7 +481,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       final entities = await storageService.getAudioFiles();
       
       _prefs = await SharedPreferences.getInstance();
-      final hiddenList = _prefs.getStringList(_hiddenTracksKey) ?? [];
+      final hiddenList = _prefs!.getStringList(_hiddenTracksKey) ?? [];
       _hiddenTracks.clear();
       _hiddenTracks.addAll(hiddenList);
 
@@ -382,7 +508,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
   Future<void> _loadLikedTracks() async {
     _prefs = await SharedPreferences.getInstance();
-    final likedTracks = _prefs.getStringList(_likedTracksKey) ?? [];
+    final likedTracks = _prefs!.getStringList(_likedTracksKey) ?? [];
     _likedTracks.clear();
     final validLikedTracks = likedTracks.where((path) {
       final lower = path.toLowerCase();
@@ -391,16 +517,16 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _likedTracks.addAll(validLikedTracks);
     _playlists['liked'] = validLikedTracks.map((path) => File(path)).toList();
 
-    final hiddenTracks = _prefs.getStringList(_hiddenTracksKey) ?? [];
+    final hiddenTracks = _prefs!.getStringList(_hiddenTracksKey) ?? [];
     _hiddenTracks.clear();
     _hiddenTracks.addAll(hiddenTracks);
 
-    final hiddenRadios = _prefs.getStringList(_hiddenRadiosKey) ?? [];
+    final hiddenRadios = _prefs!.getStringList(_hiddenRadiosKey) ?? [];
     _hiddenRadios.clear();
     _hiddenRadios.addAll(hiddenRadios);
 
     // Load liked radios (persisted as JSON)
-    final likedRadiosJson = _prefs.getStringList(_likedRadiosKey) ?? [];
+    final likedRadiosJson = _prefs!.getStringList(_likedRadiosKey) ?? [];
     _radioPlaylists['favourite_radios'] = likedRadiosJson
         .map((jsonStr) {
           try {
@@ -426,14 +552,14 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
 
   Future<void> _saveLikedTracks() async {
-    await _prefs.setStringList(_likedTracksKey, _likedTracks);
+    await _prefs!.setStringList(_likedTracksKey, _likedTracks);
   }
 
   Future<void> _saveLikedRadios() async {
     // Save as JSON
     final radios = _radioPlaylists['favourite_radios'] ?? [];
     final jsonList = radios.map((r) => jsonEncode(r.toJson())).toList();
-    await _prefs.setStringList(_likedRadiosKey, jsonList);
+    await _prefs!.setStringList(_likedRadiosKey, jsonList);
   }
   // RadioStation playlist logic
   List<RadioStation> getPlaylistRadios(String playlistId) {
@@ -448,7 +574,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   void hideRadioStation(RadioStation station) async {
     if (!_hiddenRadios.contains(station.id)) {
       _hiddenRadios.add(station.id);
-      await _prefs.setStringList(_hiddenRadiosKey, _hiddenRadios);
+      await _prefs!.setStringList(_hiddenRadiosKey, _hiddenRadios);
       // Remove from favorites if hidden
       removeRadioFromPlaylist('favourite_radios', station);
       notifyListeners();
@@ -457,7 +583,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
   void unhideRadioStation(RadioStation station) async {
     if (_hiddenRadios.remove(station.id)) {
-      await _prefs.setStringList(_hiddenRadiosKey, _hiddenRadios);
+      await _prefs!.setStringList(_hiddenRadiosKey, _hiddenRadios);
       notifyListeners();
     }
   }
@@ -922,12 +1048,18 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   Future<void> playFileInContext(File file, List<File> playlistFiles, {String? artistName}) async {
     if (playlistFiles.isEmpty) return;
     
-    // If the clicked song is already the active track, just seek to beginning and play
+    // Update context even if currentTrack is already active
+    _currentArtistName = artistName;
+    if (artistName != null) {
+      _currentPlaylistId = 'artist-$artistName';
+    }
+
     if (currentTrack?.id == file.path) {
       await _player.seek(Duration.zero);
       if (!_player.playing) {
         await _player.play();
       }
+      notifyListeners();
       return;
     }
 
@@ -1019,6 +1151,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
       // Clear radio station when playing songs
       _currentRadioStation = null;
+      _currentArtistName = null;
       _currentPlaylistId = playlistId;
       addRecentlyPlayedPlaylist(_currentPlaylistId!);
 
@@ -1747,7 +1880,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     if (playlistId == 'offline') {
       if (!_hiddenTracks.contains(song.path)) {
         _hiddenTracks.add(song.path);
-        await _prefs.setStringList(_hiddenTracksKey, _hiddenTracks);
+        await _prefs!.setStringList(_hiddenTracksKey, _hiddenTracks);
       }
 
       // Also clean up from liked tracks
@@ -1792,7 +1925,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   }
 
   Future<void> _loadCustomPlaylists() async {
-    final playlistsJson = _prefs.getStringList(_customPlaylistsKey) ?? [];
+    final playlistsJson = _prefs!.getStringList(_customPlaylistsKey) ?? [];
     _customPlaylists.clear();
     
     for (final json in playlistsJson) {
@@ -1811,7 +1944,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     final playlistsJson = _customPlaylists.values
         .map((playlist) => jsonEncode(playlist.toJson()))
         .toList();
-    await _prefs.setStringList(_customPlaylistsKey, playlistsJson);
+    await _prefs!.setStringList(_customPlaylistsKey, playlistsJson);
   }
 
   /// Refresh metadata for currently playing song and entire queue from cache
@@ -1866,15 +1999,76 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   final List<RecentlyPlayedItem> _recentlyPlayedItems = [];
 
   void _addRecentlyPlayedItem(RecentlyPlayedItem item) {
-    _recentlyPlayedItems.removeWhere((i) => i.type == item.type && i.id == item.id);
-    _recentlyPlayedItems.insert(0, item);
-    if (_recentlyPlayedItems.length > 25) {
+    final existingIndex = _recentlyPlayedItems.indexWhere((i) => i.type == item.type && i.id == item.id);
+    int currentCount = 1;
+    // Preserve any accumulated durationSeconds — never drop them
+    int? currentDuration = item.durationSeconds;
+    RecentlyPlayedItem? existing;
+    if (existingIndex != -1) {
+      existing = _recentlyPlayedItems.removeAt(existingIndex);
+      currentCount = existing.playCount + 1;
+      // Keep the higher/non-null duration between existing and incoming
+      final existDur = existing.durationSeconds ?? 0;
+      final incomingDur = item.durationSeconds ?? 0;
+      currentDuration = existDur > incomingDur ? existDur : (incomingDur > 0 ? incomingDur : (existDur > 0 ? existDur : null));
+    }
+    final updatedItem = RecentlyPlayedItem(
+      type: item.type,
+      id: item.id,
+      title: item.title,
+      subtitle: item.subtitle,
+      artwork: item.artwork.isNotEmpty ? item.artwork : (existing?.artwork ?? ''),
+      timestamp: item.timestamp,
+      radioStation: item.radioStation,
+      playCount: currentCount,
+      durationSeconds: currentDuration,
+    );
+    _recentlyPlayedItems.insert(0, updatedItem);
+    if (_recentlyPlayedItems.length > 50) {
       _recentlyPlayedItems.removeLast();
     }
-    _saveRecentlyPlayed();
+    _flushRecentlyPlayed();
+    notifyListeners();
+  }
+  /// Used by currentIndexStream so we get play-count bumps but keep existing timing data.
+  void _registerSongPlay(String id, String title, String artist, String artwork) {
+    final existingIndex = _recentlyPlayedItems.indexWhere((i) => i.type == 'song' && i.id == id);
+    if (existingIndex != -1) {
+      // Item already tracked — bump playCount and move to top, keep durationSeconds intact
+      final existing = _recentlyPlayedItems.removeAt(existingIndex);
+      _recentlyPlayedItems.insert(0, RecentlyPlayedItem(
+        type: existing.type,
+        id: existing.id,
+        title: existing.title,
+        subtitle: existing.subtitle,
+        artwork: existing.artwork.isNotEmpty ? existing.artwork : artwork,
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+        radioStation: existing.radioStation,
+        playCount: existing.playCount + 1,
+        durationSeconds: existing.durationSeconds, // preserve accumulated seconds
+      ));
+    } else {
+      // First time seeing this song — insert with no accumulated duration yet
+      _recentlyPlayedItems.insert(0, RecentlyPlayedItem(
+        type: 'song',
+        id: id,
+        title: title,
+        subtitle: artist,
+        artwork: artwork,
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+        playCount: 1,
+        durationSeconds: 0,
+      ));
+    }
+    if (_recentlyPlayedItems.length > 50) {
+      _recentlyPlayedItems.removeLast();
+    }
+    _flushRecentlyPlayed();
     notifyListeners();
   }
 
+  /// Register a song play without clobbering accumulated durationSeconds.
+  /// Used by currentIndexStream so we get play-count bumps but keep existing timing data.
   void addRecentlyPlayedPlaylist(String playlistId, {int songCount = 0, String? titleOverride}) {
     String type = 'playlist';
     String playlistTitle = playlistId == 'liked' ? 'Liked Songs' : (playlistId == 'offline' ? 'Offline' : playlistId);
@@ -1933,6 +2127,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           artwork: item.artwork.isNotEmpty ? item.artwork : (getArtistArtwork(artistName) ?? ''),
           timestamp: item.timestamp,
           radioStation: item.radioStation,
+          durationSeconds: item.durationSeconds,
         );
       }
       return item;
@@ -1941,21 +2136,22 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
   Future<void> clearRecentlyPlayed() async {
     _recentlyPlayedItems.clear();
-    await _prefs.remove(_recentlyPlayedKey);
+    await _prefs!.remove(_recentlyPlayedKey);
     notifyListeners();
   }
 
   Future<void> clearHiddenRadiosAndTracks() async {
     _hiddenRadios.clear();
     _hiddenTracks.clear();
-    await _prefs.remove(_hiddenRadiosKey);
-    await _prefs.remove(_hiddenTracksKey);
+    await _prefs!.remove(_hiddenRadiosKey);
+    await _prefs!.remove(_hiddenTracksKey);
     notifyListeners();
   }
 
   @override
   void dispose() {
     _currentRadioStation = null;
+    _flushRecentlyPlayed(); // ensure final state is always persisted
     _durationSubject.close();
     _currentMediaSubject.close();
     _player.dispose();

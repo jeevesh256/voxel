@@ -44,16 +44,12 @@ bool isValidArtwork(String url) {
     return false;
   }
 
-  if (path.contains('favicon')) {
-    return false;
-  }
-
-  // Reject images containing indicators of small dimensions (e.g. 16x16, 32x32, 48x48, 64x64, 96x96, 120x120, etc.)
+  // Reject micro favicons and low-resolution thumbnail URLs (e.g. 16x16, 32x32, 48x48, 64x64, 100x100, 120x120, etc.)
   final lowResPatterns = [
-    RegExp(r'[-_](16|32|48|64|96|120|150)\b'), // e.g. logo-32.png, logo_48.jpg
-    RegExp(r'\b(16|32|48|64|96|120|150)x(16|32|48|64|96|120|150)\b'), // e.g. 32x32.png
-    RegExp(r'[-_]thumb(nail)?\b'), // e.g. logo_thumb.png
-    RegExp(r'[-_]small\b'), // e.g. logo_small.png
+    RegExp(r'[-_](16|32|48|64|80|96|100|120|150)\b'),
+    RegExp(r'\b(16|32|48|64|80|96|100|120|150)x(16|32|48|64|80|96|100|120|150)\b'),
+    RegExp(r'[-_]favicon\b'),
+    RegExp(r'[-_]thumb(nail)?\b'),
   ];
   for (final pattern in lowResPatterns) {
     if (pattern.hasMatch(url.toLowerCase())) {
@@ -61,26 +57,26 @@ bool isValidArtwork(String url) {
     }
   }
 
-  // Parse iHeartRadio ops parameter (e.g. ops=fit(80,80) or contain(167,167))
+  // Parse iHeartRadio ops parameter (e.g. ops=fit(80,80), ops=contain(167,167), ops=fit(100,100))
   final opsParam = uri.queryParameters['ops'] ?? '';
   if (opsParam.isNotEmpty) {
     final match = RegExp(r'(fit|contain|resize)\((\d+),(\d+)\)').firstMatch(opsParam.toLowerCase());
     if (match != null) {
       final width = int.tryParse(match.group(2) ?? '') ?? 0;
       final height = int.tryParse(match.group(3) ?? '') ?? 0;
-      if (width < 250 || height < 250) {
-        return false; // Reject blurry rescaled iHeart images
+      if (width < 200 || height < 200) {
+        return false; // Reject low-resolution / blurry iHeart images
       }
     }
   }
 
-  // General scanner for query parameters that indicate image size/dimension (w, h, width, height, size, resize, etc.)
+  // Scanner for query parameters specifying image size/dimension (w, h, width, height, size, resize, etc.)
   for (final entry in uri.queryParameters.entries) {
     final key = entry.key.toLowerCase();
     if (key == 'w' || key == 'h' || key == 'width' || key == 'height' || key == 'size' || key == 'resize') {
       final val = int.tryParse(entry.value) ?? 0;
-      if (val > 0 && val < 250) {
-        return false; // Reject any image dimension less than 250px
+      if (val > 0 && val < 200) {
+        return false; // Reject low-resolution images (< 200px)
       }
     }
   }

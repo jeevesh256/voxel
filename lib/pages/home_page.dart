@@ -1,19 +1,18 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
 
 import '../models/radio_station.dart';
 import 'all_stations_page.dart';
 import 'genre_stations_page.dart';
-import '../models/settings_model.dart';
 import '../services/audio_service.dart';
 import '../services/radio_browser_service.dart';
 import '../services/radio_playback_guard.dart';
 import '../widgets/voxel_toast.dart';
 import 'playlist_page.dart';
 import 'artist_page.dart';
+import 'wrapped_page.dart';
 import '../services/artwork_validator.dart';
 import '../models/recently_played_item.dart';
 
@@ -127,7 +126,6 @@ class _HomePageState extends State<HomePage> {
                   final blockReason =
                       await RadioPlaybackGuard.blockingMessage();
                   if (blockReason != null) {
-                    final bottomPad = MediaQuery.of(context).padding.bottom + 8.0;
                     VoxelToast.show(
                       context,
                       blockReason,
@@ -427,8 +425,10 @@ class _HomePageState extends State<HomePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _buildRecentlyPlayedRow(),
+              _buildForYouRow(),
               _buildRadioStationRow(),
               _buildGenreRadioRow(),
+              _buildWrappedTrackerCard(),
               SizedBox(height: MediaQuery.of(context).padding.bottom + 16.0),
             ],
           ),
@@ -617,7 +617,10 @@ class _HomePageState extends State<HomePage> {
   Widget _buildRecentlyPlayedRow() {
     final metrics = _homeTileMetrics(context);
     final audioService = context.watch<AudioPlayerService>();
-    final items = audioService.recentlyPlayedItems;
+    // Exclude individual song tracks from Home Recently Played row (show playlists, radios, and artists)
+    final items = audioService.recentlyPlayedItems
+        .where((i) => i.type != 'song')
+        .toList();
 
     if (items.isEmpty) {
       return const SizedBox.shrink();
@@ -682,7 +685,6 @@ class _HomePageState extends State<HomePage> {
                   if (item.radioStation != null) {
                     final blockReason = await RadioPlaybackGuard.blockingMessage();
                     if (blockReason != null) {
-                      final bottomPad = MediaQuery.of(context).padding.bottom + 8.0;
                       VoxelToast.show(context, blockReason);
                       return;
                     }
@@ -868,6 +870,129 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 16),
       ],
+    );
+  }  // --- Rewind Listening History Tracker Card ---
+  Widget _buildWrappedTrackerCard() {
+    final audioService = context.watch<AudioPlayerService>();
+    final items = audioService.recentlyPlayedItems;
+
+    if (items.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+      child: Material(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          onTap: () => pushMaterialPage(context, const WrappedPage()),
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.3),
+                width: 1.0,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 28,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Rewind 2026',
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Your year in music & listening stats',
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSafeArtworkWidget(
+    String? artworkPath, {
+    required double size,
+    required IconData fallbackIcon,
+    required Color fallbackBg,
+    required Color fallbackIconColor,
+  }) {
+    if (artworkPath != null && artworkPath.isNotEmpty) {
+      if (artworkPath.startsWith('http://') || artworkPath.startsWith('https://')) {
+        if (isValidArtwork(artworkPath)) {
+          return CachedNetworkImage(
+            imageUrl: artworkPath,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorWidget: (_, __, ___) => Container(
+              width: size,
+              height: size,
+              color: fallbackBg,
+              child: Icon(fallbackIcon, color: fallbackIconColor, size: size * 0.5),
+            ),
+          );
+        }
+      } else {
+        final file = File(artworkPath);
+        if (file.existsSync()) {
+          return Image.file(
+            file,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => Container(
+              width: size,
+              height: size,
+              color: fallbackBg,
+              child: Icon(fallbackIcon, color: fallbackIconColor, size: size * 0.5),
+            ),
+          );
+        }
+      }
+    }
+    return Container(
+      width: size,
+      height: size,
+      color: fallbackBg,
+      child: Icon(fallbackIcon, color: fallbackIconColor, size: size * 0.5),
     );
   }
 }

@@ -70,28 +70,32 @@ class _DragSafeButtonState extends State<_DragSafeButton> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
+    return GestureDetector(
+      onTap: () {}, // Consumes gesture tap event so parent SlidingPlayer GestureDetector does not expand player
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (event) {
-        _startPos = event.position;
-        _isCancelled = false;
-      },
-      onPointerMove: (event) {
-        if (_startPos != null && !_isCancelled) {
-          final dy = (event.position.dy - _startPos!.dy).abs();
-          final dx = (event.position.dx - _startPos!.dx).abs();
-          if (dy > 6.0 || dx > 10.0) {
-            _isCancelled = true;
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          _startPos = event.position;
+          _isCancelled = false;
+        },
+        onPointerMove: (event) {
+          if (_startPos != null && !_isCancelled) {
+            final dy = (event.position.dy - _startPos!.dy).abs();
+            final dx = (event.position.dx - _startPos!.dx).abs();
+            if (dy > 6.0 || dx > 10.0) {
+              _isCancelled = true;
+            }
           }
-        }
-      },
-      onPointerUp: (event) {
-        if (!_isCancelled && widget.onPressed != null) {
-          widget.onPressed!();
-        }
-      },
-      child: AbsorbPointer(
-        child: widget.child,
+        },
+        onPointerUp: (event) {
+          if (!_isCancelled && widget.onPressed != null) {
+            widget.onPressed!();
+          }
+        },
+        child: AbsorbPointer(
+          child: widget.child,
+        ),
       ),
     );
   }

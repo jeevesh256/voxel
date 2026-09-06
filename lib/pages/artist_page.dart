@@ -203,15 +203,21 @@ class _ArtistPageState extends State<ArtistPage> {
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => const SizedBox(),
                         )
-                      else if (_albums.isNotEmpty)
-                        CachedNetworkImage(
-                          imageUrl: _albums.first.artworkUrl,
-                          fit: BoxFit.cover,
-                          placeholder: (context, url) => Container(
-                            color: Colors.grey[900],
-                          ),
-                          errorWidget: (_, __, ___) => const SizedBox(),
-                        ),
+                      else if (_albums.isNotEmpty && _albums.first.artworkUrl.isNotEmpty)
+                        (_albums.first.artworkUrl.startsWith('http://') || _albums.first.artworkUrl.startsWith('https://'))
+                            ? CachedNetworkImage(
+                                imageUrl: _albums.first.artworkUrl,
+                                fit: BoxFit.cover,
+                                placeholder: (context, url) => Container(
+                                  color: Colors.grey[900],
+                                ),
+                                errorWidget: (_, __, ___) => const SizedBox(),
+                              )
+                            : Image.file(
+                                File(_albums.first.artworkUrl),
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => const SizedBox(),
+                              ),
 
                       // Gradient overlay
                       Container(
@@ -532,24 +538,39 @@ class _ArtistPageState extends State<ArtistPage> {
                             borderRadius: BorderRadius.circular(4),
                             child: AspectRatio(
                               aspectRatio: 1,
-                              child: CachedNetworkImage(
-                                imageUrl: album.artworkUrl,
-                                fit: BoxFit.cover,
-                                memCacheWidth: 300,
-                                memCacheHeight: 300,
-                                placeholder: (context, url) =>
-                                    const _ShimmerBox(),
-                                errorWidget: (_, __, ___) => Container(
-                                  color: Colors.grey[900],
-                                  child: Center(
-                                    child: Icon(
-                                      Icons.album,
-                                      color: Colors.grey[700],
-                                      size: 48,
+                              child: (album.artworkUrl.startsWith('http://') || album.artworkUrl.startsWith('https://'))
+                                  ? CachedNetworkImage(
+                                      imageUrl: album.artworkUrl,
+                                      fit: BoxFit.cover,
+                                      memCacheWidth: 300,
+                                      memCacheHeight: 300,
+                                      placeholder: (context, url) =>
+                                          const _ShimmerBox(),
+                                      errorWidget: (_, __, ___) => Container(
+                                        color: Colors.grey[900],
+                                        child: Center(
+                                          child: Icon(
+                                            Icons.album,
+                                            color: Colors.grey[700],
+                                            size: 48,
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : Image.file(
+                                      File(album.artworkUrl),
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => Container(
+                                        color: Colors.grey[900],
+                                        child: Center(
+                                          child: Icon(
+                                            Icons.album,
+                                            color: Colors.grey[700],
+                                            size: 48,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                              ),
                             ),
                           ),
                           const SizedBox(height: 4),
