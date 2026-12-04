@@ -411,6 +411,7 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                           await cache.initialize();
                           if (_shouldClearCache) {
                             await cache.removeMetadata(widget.song.filePath);
+                            cache.notifyArtworkUpdated(widget.song.albumArt);
                           } else {
                             final updatedSong = Song(
                               id: widget.song.id,
@@ -422,6 +423,7 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                               duration: widget.song.duration,
                             );
                             await cache.saveMetadata(updatedSong);
+                            cache.notifyArtworkUpdated(updatedSong.albumArt);
                           }
                           if (context.mounted) {
                             Navigator.of(context).pop({

@@ -14,6 +14,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../widgets/voxel_toast.dart';
 import '../widgets/applyable_metadata_item.dart';
 import '../widgets/song_menu_sheet.dart';
@@ -55,14 +56,21 @@ class _ArtistPageState extends State<ArtistPage> {
   void initState() {
     super.initState();
     _metadataCache.initialize();
+    final cachedArtist = _itunesService.getCachedArtistSync(widget.artistName);
+    if (cachedArtist != null) {
+      _artistInfo = cachedArtist;
+      final cachedAlbums =
+          _itunesService.getCachedAlbumsSync(cachedArtist.artistId);
+      if (cachedAlbums != null) {
+        _albums = cachedAlbums.take(8).toList();
+        _isLoadingAlbums = false;
+      }
+    }
     _loadCachedArtistImage();
     _fetchArtistInfo();
   }
 
   Future<void> _loadCachedArtistImage() async {
-    if (widget.artistArtwork != null && widget.artistArtwork!.isNotEmpty) {
-      return;
-    }
     final cacheDir = await getApplicationDocumentsDirectory();
     final safeName = widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
     final filePath = '${cacheDir.path}/artist_img_$safeName.jpg';
@@ -78,11 +86,19 @@ class _ArtistPageState extends State<ArtistPage> {
     try {
       final trackTitles = <String>[];
       final albumNames = <String>[];
+      final rawArtistCredits = <String>[];
       final seenAlbums = <String>{};
+      final seenCredits = <String>{};
       for (final file in widget.songs) {
         final song = _metadataCache.createSongFromFile(file);
         if (song.title.isNotEmpty && trackTitles.length < 6) {
           trackTitles.add(song.title);
+        }
+        final rawArtist = song.artist.trim();
+        if (rawArtist.isNotEmpty &&
+            rawArtist.toLowerCase() != 'unknown artist' &&
+            seenCredits.add(rawArtist.toLowerCase())) {
+          rawArtistCredits.add(rawArtist);
         }
         final album = song.album.trim();
         if (album.isNotEmpty &&
@@ -92,56 +108,95 @@ class _ArtistPageState extends State<ArtistPage> {
         }
       }
 
-      final artistInfo = await _itunesService.resolveArtistForLibrary(
+      // Run iTunes artist resolution and portrait fetching in parallel
+      final artistFuture = _itunesService.resolveArtistForLibrary(
         artistName: widget.artistName,
         trackTitles: trackTitles,
         albumNames: albumNames,
+        rawArtistCredits: rawArtistCredits,
       );
 
+      final cacheDirFuture = getApplicationDocumentsDirectory();
+      final prefsFuture = SharedPreferences.getInstance();
+
+      final artistInfo = await artistFuture;
+      final cacheDir = await cacheDirFuture;
+      final prefs = await prefsFuture;
+
+      List<ITunesAlbum> albums = const [];
       if (artistInfo != null && artistInfo.artistId != 0) {
-        final albums = await _itunesService.getArtistAlbumArtworks(
+        albums = await _itunesService.getArtistAlbumArtworks(
           artistId: artistInfo.artistId,
           limit: 8,
         );
+      }
+      if (mounted) {
+        setState(() {
+          _artistInfo = artistInfo;
+          _albums = albums;
+          _isLoadingAlbums = false;
+        });
+      }
 
-        // If no library artwork exists, cache an artwork from a matching library album
-        if ((widget.artistArtwork == null || widget.artistArtwork!.isEmpty) &&
-            albums.isNotEmpty) {
-          final matchingAlbum = albums.firstWhere(
-            (a) => seenAlbums.any((libA) {
-              final norm = a.albumName.toLowerCase();
-              return norm == libA || norm.contains(libA) || libA.contains(norm);
-            }),
+      final safeName =
+          widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+      final filePath = '${cacheDir.path}/artist_img_$safeName.jpg';
+      final verifiedKey = 'artist_img_v18_$safeName';
+      final isVerified = prefs.getBool(verifiedKey) ?? false;
+      final fileExists = await File(filePath).exists();
+
+      if (!isVerified || !fileExists) {
+        // 1. Priority: verified Deezer (track contributors / discography) or MusicBrainz/Wikipedia
+        String? imageUrl = await _itunesService.fetchArtistPortraitUrl(
+          artistName: widget.artistName,
+          artistLinkUrl: artistInfo?.artistLinkUrl ?? '',
+          trackTitles: trackTitles,
+          albumNames: albumNames,
+          rawArtistCredits: rawArtistCredits,
+          verifiedAlbums: albums.map((a) => a.albumName).toList(),
+        );
+        // 2. Fallback: artwork of one of the artist's Featured In releases
+        if ((imageUrl == null || imageUrl.isEmpty) && albums.isNotEmpty) {
+          final featuredWithArt = albums.firstWhere(
+            (a) => a.artworkUrl.isNotEmpty,
             orElse: () => albums.first,
           );
-          if (matchingAlbum.artworkUrl.isNotEmpty) {
-            try {
-              final cacheDir = await getApplicationDocumentsDirectory();
-              final safeName =
-                  widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-              final filePath = '${cacheDir.path}/artist_img_$safeName.jpg';
-              final resp = await http.get(Uri.parse(matchingAlbum.artworkUrl));
-              if (resp.statusCode >= 200 && resp.statusCode < 300) {
-                await File(filePath).writeAsBytes(resp.bodyBytes);
-                if (mounted) {
-                  setState(() {
-                    _cachedArtistImagePath = filePath;
-                  });
-                }
-              }
-            } catch (_) {}
+          if (featuredWithArt.artworkUrl.isNotEmpty) {
+            imageUrl = featuredWithArt.artworkUrl;
           }
         }
 
-        if (mounted) {
-          setState(() {
-            _artistInfo = artistInfo;
-            _albums = albums;
-            _isLoadingAlbums = false;
-          });
+        if (imageUrl != null && imageUrl.isNotEmpty) {
+          try {
+            final resp = await http.get(Uri.parse(imageUrl));
+            if (resp.statusCode >= 200 &&
+                resp.statusCode < 300 &&
+                resp.bodyBytes.isNotEmpty) {
+              await File(filePath).writeAsBytes(resp.bodyBytes);
+              await prefs.setBool(verifiedKey, true);
+              _metadataCache.notifyArtworkUpdated(filePath);
+              if (mounted) {
+                setState(() {
+                  _cachedArtistImagePath = filePath;
+                });
+              }
+            }
+          } catch (_) {}
+        } else {
+          // 3. Final fallback: artwork of the song in the user's library
+          if (fileExists) {
+            try {
+              await File(filePath).delete();
+            } catch (_) {}
+          }
+          await prefs.setBool(verifiedKey, true);
+          _metadataCache.notifyArtworkUpdated(filePath);
+          if (mounted) {
+            setState(() {
+              _cachedArtistImagePath = null;
+            });
+          }
         }
-      } else {
-        if (mounted) setState(() => _isLoadingAlbums = false);
       }
     } catch (e) {
       if (mounted) setState(() => _isLoadingAlbums = false);
@@ -222,17 +277,17 @@ class _ArtistPageState extends State<ArtistPage> {
                     child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (widget.artistArtwork != null &&
-                          widget.artistArtwork!.isNotEmpty)
-                        Image.file(
-                          File(widget.artistArtwork!),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox(),
-                        )
-                      else if (_cachedArtistImagePath != null &&
+                      if (_cachedArtistImagePath != null &&
                           _cachedArtistImagePath!.isNotEmpty)
                         Image.file(
                           File(_cachedArtistImagePath!),
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox(),
+                        )
+                      else if (widget.artistArtwork != null &&
+                          widget.artistArtwork!.isNotEmpty)
+                        Image.file(
+                          File(widget.artistArtwork!),
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => const SizedBox(),
                         )

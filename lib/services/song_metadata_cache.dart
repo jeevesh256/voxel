@@ -1,9 +1,24 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song.dart';
 import 'dart:io';
 
 class SongMetadataCache {
+  /// Incremented whenever artist or song artwork is updated on disk so
+  /// listeners (like LibraryPage) refresh immediately.
+  final ValueNotifier<int> artworkVersion = ValueNotifier<int>(0);
+
+  void notifyArtworkUpdated([String? filePath]) {
+    if (filePath != null && filePath.isNotEmpty) {
+      final file = File(filePath);
+      FileImage(file).evict();
+      ResizeImage(FileImage(file), width: 168, height: 168).evict();
+      ResizeImage(FileImage(file), width: 150, height: 150).evict();
+    }
+    artworkVersion.value++;
+  }
     /// Remove cached metadata for a song (revert to original)
     Future<void> removeMetadata(String filePath) async {
       _cache.remove(filePath);
@@ -70,11 +85,7 @@ class SongMetadataCache {
       return Song(
         id: file.path,
         filePath: file.path,
-        title: cached['title'] ??
-            file.path
-                .split('/')
-                .last
-                .replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac)$'), ''),
+        title: cached['title'] ?? Song.fromFile(file).title,
         artist: cached['artist'] ?? 'Unknown Artist',
         album: cached['album'] ?? '',
         albumArt: cached['albumArt'] ?? '',
@@ -83,15 +94,7 @@ class SongMetadataCache {
     }
 
     // No cached metadata, return Song from File with Duration.zero to prevent 3-minute overrides
-    final name = file.path.split('/').last.replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac)$'), '');
-    return Song(
-      id: file.path,
-      filePath: file.path,
-      title: name,
-      artist: 'Unknown Artist',
-      album: '',
-      duration: Duration.zero,
-    );
+    return Song.fromFile(file);
   }
 
   /// Clear all cached metadata

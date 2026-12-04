@@ -11,6 +11,9 @@ import '../services/audio_service.dart';
 import '../services/radio_playback_guard.dart';
 import '../services/storage_service.dart';
 import '../services/song_metadata_cache.dart';
+import '../services/itunes_service.dart';
+import '../services/network_policy.dart';
+import 'package:http/http.dart' as http;
 import '../widgets/voxel_toast.dart';
 import '../widgets/create_playlist_dialog.dart';
 import '../widgets/song_menu_sheet.dart';
@@ -18,6 +21,7 @@ import '../widgets/radio_menu_sheet.dart';
 import '../widgets/bouncy_tab_bar.dart';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'playlist_page.dart';
 import 'favourite_radios_page.dart';
 import 'artist_page.dart';
@@ -83,6 +87,8 @@ class LibraryPageState extends State<LibraryPage>
   double? _dragStartX;
   String? _appDocumentsPath;
   Set<String> _existingArtistImages = const {};
+  bool _isPrefetchingArtists = false;
+  final Set<String> _prefetchedInSession = {};
 
   // Cached artist index to avoid O(N) re-parsing on every build
   int _cachedAudioCount = -1;
@@ -109,6 +115,7 @@ class LibraryPageState extends State<LibraryPage>
         vsync: this,
         animationDuration: const Duration(milliseconds: 300));
     _metadataCache.initialize();
+    _metadataCache.artworkVersion.addListener(_onArtworkUpdated);
     _loadAppDocumentsPath();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final audioService = context.read<AudioPlayerService>();
@@ -121,19 +128,57 @@ class LibraryPageState extends State<LibraryPage>
 
   @override
   void dispose() {
+    _metadataCache.artworkVersion.removeListener(_onArtworkUpdated);
     _tabController.dispose();
     super.dispose();
   }
 
+  void _onArtworkUpdated() {
+    _cachedAudioCount = -1;
+    _refreshExistingArtistImages();
+  }
+
+  Future<void> _refreshExistingArtistImages() async {
+    final appPath = _appDocumentsPath;
+    if (appPath == null || appPath.isEmpty) return;
+    final existingImages = <String>{};
+    try {
+      await for (final entity in Directory(appPath).list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (name.startsWith('artist_img_') && name.endsWith('.jpg')) {
+          existingImages.add(name);
+        }
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _existingArtistImages = existingImages;
+      });
+    }
+  }
+
   Future<void> _loadAppDocumentsPath() async {
     final directory = await getApplicationDocumentsDirectory();
+    final prefs = await SharedPreferences.getInstance();
+    const migratedKey = 'artist_img_cache_migrated_v5';
+    final shouldPurgeOldArtistImgs = !(prefs.getBool(migratedKey) ?? false);
+
     final existingImages = <String>{};
     try {
       await for (final entity in directory.list(followLinks: false)) {
         final name = entity.path.split('/').last;
         if (name.startsWith('artist_img_') && name.endsWith('.jpg')) {
-          existingImages.add(name);
+          if (shouldPurgeOldArtistImgs) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          } else {
+            existingImages.add(name);
+          }
         }
+      }
+      if (shouldPurgeOldArtistImgs) {
+        await prefs.setBool(migratedKey, true);
       }
     } catch (_) {}
     if (!mounted) {
@@ -1175,6 +1220,12 @@ class LibraryPageState extends State<LibraryPage>
       _cachedArtistMap = artistMap;
       _cachedArtistAlbumArt = artistAlbumArt;
       _cachedDisplayedArtists = displayedArtists;
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _prefetchMissingArtistPortraits(displayedArtists, artistMap);
+        }
+      });
     }
 
     final artistMap = _cachedArtistMap;
@@ -1259,6 +1310,163 @@ class LibraryPageState extends State<LibraryPage>
         );
       },
     );
+  }
+
+  Future<void> _prefetchMissingArtistPortraits(
+    List<String> artists,
+    Map<String, List<File>> artistMap,
+  ) async {
+    if (_isPrefetchingArtists || artists.isEmpty) return;
+    final appPath = _appDocumentsPath;
+    if (appPath == null || appPath.isEmpty) return;
+    if (await NetworkPolicy.isOfflineModeEnabled()) return;
+
+    _isPrefetchingArtists = true;
+    try {
+      await ITunesService.ensureDiskCacheLoaded();
+      final prefs = await SharedPreferences.getInstance();
+      final itunes = ITunesService();
+
+      // Clean up orphaned artist_img_*.jpg files for artists no longer in library
+      final activeFileNames = artists
+          .map((a) => 'artist_img_${a.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}.jpg')
+          .toSet();
+      for (final fileName in _existingArtistImages.toList()) {
+        if (!activeFileNames.contains(fileName)) {
+          try {
+            await File('$appPath/$fileName').delete();
+            _existingArtistImages.remove(fileName);
+          } catch (_) {}
+        }
+      }
+
+      // Filter to artists that still need portrait or metadata caching
+      final pending = <String>[];
+      for (final artist in artists) {
+        if (_prefetchedInSession.contains(artist)) continue;
+        _prefetchedInSession.add(artist);
+
+        final safeName = artist.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+        final verifiedKey = 'artist_img_v18_$safeName';
+        final fileName = 'artist_img_$safeName.jpg';
+        final isVerified = prefs.getBool(verifiedKey) ?? false;
+        final hasDiskArtist = itunes.getCachedArtistSync(artist) != null;
+        if (isVerified &&
+            _existingArtistImages.contains(fileName) &&
+            hasDiskArtist) {
+          continue;
+        }
+        pending.add(artist);
+      }
+
+      const batchSize = 3;
+      for (var i = 0; i < pending.length; i += batchSize) {
+        if (!mounted) break;
+        final batch = pending.skip(i).take(batchSize).toList();
+        final updatedPaths = await Future.wait(batch.map((artist) async {
+          final safeName = artist.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+          final verifiedKey = 'artist_img_v18_$safeName';
+          final fileName = 'artist_img_$safeName.jpg';
+          final filePath = '$appPath/$fileName';
+
+          final songs = artistMap[artist] ?? const [];
+          final trackTitles = <String>[];
+          final albumNames = <String>[];
+          final rawCredits = <String>[];
+          final seenAlbums = <String>{};
+          final seenCredits = <String>{};
+
+          for (final file in songs.take(8)) {
+            final song = _metadataCache.createSongFromFile(file);
+            if (song.title.isNotEmpty && trackTitles.length < 4) {
+              trackTitles.add(song.title);
+            }
+            final rawArtist = song.artist.trim();
+            if (rawArtist.isNotEmpty &&
+                rawArtist.toLowerCase() != 'unknown artist' &&
+                seenCredits.add(rawArtist.toLowerCase())) {
+              rawCredits.add(rawArtist);
+            }
+            final album = song.album.trim();
+            if (album.isNotEmpty &&
+                album.toLowerCase() != 'unknown album' &&
+                seenAlbums.add(album.toLowerCase())) {
+              albumNames.add(album);
+            }
+          }
+
+          final artistInfo = await itunes.resolveArtistForLibrary(
+            artistName: artist,
+            trackTitles: trackTitles,
+            albumNames: albumNames,
+            rawArtistCredits: rawCredits,
+          );
+
+          List<ITunesAlbum> albums = const [];
+          if (artistInfo != null && artistInfo.artistId != 0) {
+            albums = await itunes.getArtistAlbumArtworks(
+              artistId: artistInfo.artistId,
+              limit: 6,
+            );
+          }
+
+          final isVerified = prefs.getBool(verifiedKey) ?? false;
+          if (isVerified && _existingArtistImages.contains(fileName)) {
+            return null;
+          }
+
+          String? imageUrl = await itunes.fetchArtistPortraitUrl(
+            artistName: artist,
+            artistLinkUrl: artistInfo?.artistLinkUrl ?? '',
+            trackTitles: trackTitles,
+            albumNames: albumNames,
+            rawArtistCredits: rawCredits,
+            verifiedAlbums: albums.map((a) => a.albumName).toList(),
+          );
+
+          if ((imageUrl == null || imageUrl.isEmpty) && albums.isNotEmpty) {
+            final featured = albums.firstWhere(
+              (a) => a.artworkUrl.isNotEmpty,
+              orElse: () => albums.first,
+            );
+            if (featured.artworkUrl.isNotEmpty) {
+              imageUrl = featured.artworkUrl;
+            }
+          }
+
+          if (imageUrl != null && imageUrl.isNotEmpty) {
+            try {
+              final resp = await http
+                  .get(Uri.parse(imageUrl))
+                  .timeout(const Duration(seconds: 4));
+              if (resp.statusCode >= 200 &&
+                  resp.statusCode < 300 &&
+                  resp.bodyBytes.isNotEmpty) {
+                await File(filePath).writeAsBytes(resp.bodyBytes);
+                await prefs.setBool(verifiedKey, true);
+                return filePath;
+              }
+            } catch (_) {}
+          } else {
+            await prefs.setBool(verifiedKey, true);
+          }
+          return null;
+        }));
+
+        final saved = updatedPaths.whereType<String>().toList();
+        if (saved.isNotEmpty) {
+          for (final p in saved) {
+            _metadataCache.notifyArtworkUpdated(p);
+          }
+        }
+
+        if (i + batchSize < pending.length) {
+          await Future.delayed(const Duration(milliseconds: 80));
+        }
+      }
+    } finally {
+      _isPrefetchingArtists = false;
+    }
   }
 
   Widget _buildArtistAvatar(String? albumArt, String artistName) {
