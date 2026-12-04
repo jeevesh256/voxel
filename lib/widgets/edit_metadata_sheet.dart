@@ -17,7 +17,7 @@ class EditMetadataSheet extends StatefulWidget {
   final Song song;
   final File file;
   final Color accentColor;
-  final Future<Map<String, dynamic>?> Function()? onAdvancedSearch;
+  final Future<Map<String, dynamic>?> Function(String currentTitle, String currentArtist)? onAdvancedSearch;
 
   const EditMetadataSheet({
     super.key,
@@ -29,7 +29,7 @@ class EditMetadataSheet extends StatefulWidget {
 
   static Future<Map<String, dynamic>?> show(
       BuildContext context, Song song, File file, Color accentColor,
-      {Future<Map<String, dynamic>?> Function()? onAdvancedSearch}) {
+      {Future<Map<String, dynamic>?> Function(String currentTitle, String currentArtist)? onAdvancedSearch}) {
     return showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
@@ -139,6 +139,7 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
 
       if (!mounted) return;
       setState(() {
+        _shouldClearCache = false;
         _titleController.text = updated.title;
         _artistController.text = updated.artist;
         _albumController.text =
@@ -233,7 +234,6 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                   Flexible(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
-                      physics: const BouncingScrollPhysics(),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -357,10 +357,14 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                               foregroundColor: Colors.white,
                               onTap: () async {
                                 final result = widget.onAdvancedSearch != null
-                                    ? await widget.onAdvancedSearch!()
+                                    ? await widget.onAdvancedSearch!(
+                                        _titleController.text.trim(),
+                                        _artistController.text.trim(),
+                                      )
                                     : await _showBuiltInSearch(context);
                                 if (result != null && mounted) {
                                   setState(() {
+                                    _shouldClearCache = false;
                                     _titleController.text = result['title'] ?? '';
                                     _artistController.text = result['artist'] ?? '';
                                     _albumController.text = result['album'] ?? '';
@@ -663,7 +667,6 @@ class _EditMetadataSheetState extends State<EditMetadataSheet> {
                               return ListView.separated(
                                 padding: const EdgeInsets.symmetric(vertical: 6),
                                 itemCount: results.length,
-                                physics: const BouncingScrollPhysics(),
                                 separatorBuilder: (_, __) => Divider(color: Colors.grey.shade800, height: 1),
                                 itemBuilder: (context, index) {
                                   final result = results[index];

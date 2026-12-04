@@ -1,10 +1,11 @@
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
-import '../models/song.dart';  // Add this import
-import '../services/playlist_handler.dart';  // Add this import
+import '../models/song.dart';
+import '../services/playlist_handler.dart';
+import '../services/radio_playback_guard.dart';
+import '../utils/artist_utils.dart';
 import '../models/radio_station.dart';
 import '../models/custom_playlist.dart';
 import '../models/recently_played_item.dart';
@@ -234,7 +235,11 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
                 durationSeconds: (target.durationSeconds ?? 0) + deltaSeconds,
               );
               _saveRecentlyPlayed();
-              notifyListeners();
+              // NOTE: notifyListeners() is intentionally NOT called here.
+              // The positionStream fires every ~200ms; triggering a full Provider
+              // rebuild each second causes UI jank. The recently-played counter
+              // is an internal accumulator — widgets that need the updated count
+              // will receive it on the next natural rebuild (e.g. track change).
 
               // Advance lastPos by exactly the whole seconds we consumed,
               // leaving sub-second remainder for the next tick to pick up
@@ -308,11 +313,13 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       }
     });
 
-    // Listen to changes that affect the currently playing track metadata and update subject
+    // Listen to changes that affect the currently playing track metadata and update subject.
+    // NOTE: positionStream is intentionally NOT subscribed here — position changes
+    // every ~200ms but never change the MediaItem metadata. Subscribing it caused
+    // _updateCurrentMediaSubject (and thus a BehaviorSubject emit) on every tick.
     _player.currentIndexStream.listen((_) => _updateCurrentMediaSubject());
     _player.sequenceStream.listen((_) => _updateCurrentMediaSubject());
     _player.durationStream.listen((_) => _updateCurrentMediaSubject());
-    _player.positionStream.listen((_) => _updateCurrentMediaSubject());
   }
 
   void _updateCurrentMediaSubject() {
@@ -805,8 +812,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   }
 
   List<String> _splitCompoundArtists(String rawArtist) {
-    return rawArtist
-        .split(RegExp(r'\s*,\s*|\s*&\s*|\s+(?:feat\.?|ft\.?|x)\s+', caseSensitive: false))
+    return ArtistUtils.splitArtists(rawArtist)
         .map(_normalizeArtistToken)
         .where((a) => a.isNotEmpty)
         .toList();

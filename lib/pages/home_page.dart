@@ -150,7 +150,7 @@ class _HomePageState extends State<HomePage> {
                                 memCacheWidth: 200,
                                 memCacheHeight: 200,
                                 fit: BoxFit.cover,
-                                filterQuality: FilterQuality.high,
+                                filterQuality: FilterQuality.medium,
                                  errorWidget: (_, __, ___) => Container(
                                   height: metrics.tileImageSize,
                                   width: metrics.tileImageSize,
@@ -397,7 +397,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     // Use context.watch everywhere for consistency
     return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+      cacheExtent: 600.0,
       slivers: [
         SliverAppBar(
           floating: true,
@@ -551,6 +551,9 @@ class _HomePageState extends State<HomePage> {
                                 File(item.imagePath!),
                                 height: metrics.tileImageSize,
                                 width: metrics.tileImageSize,
+                                cacheWidth: 300,
+                                cacheHeight: 300,
+                                filterQuality: FilterQuality.low,
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, __, ___) => Container(
                                   height: metrics.tileImageSize,
@@ -778,37 +781,29 @@ class _HomePageState extends State<HomePage> {
                         );
                 } else {
                   final artFile = File(effectiveArtwork);
-                  artworkWidget = artFile.existsSync()
-                      ? Image.file(
-                          artFile,
-                          height: metrics.tileImageSize,
-                          width: metrics.tileImageSize,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
-                            height: metrics.tileImageSize,
-                            width: metrics.tileImageSize,
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [fallbackBgColor, fallbackBgColor.withOpacity(0.5)],
-                              ),
-                            ),
-                            child: Icon(fallbackIcon, color: Colors.white, size: 40),
+                  // Avoid synchronous existsSync() on the UI thread.
+                  // Image.file loads asynchronously; errorBuilder handles missing files.
+                  artworkWidget = Image.file(
+                      artFile,
+                      height: metrics.tileImageSize,
+                      width: metrics.tileImageSize,
+                      cacheWidth: 300,
+                      cacheHeight: 300,
+                      filterQuality: FilterQuality.low,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        height: metrics.tileImageSize,
+                        width: metrics.tileImageSize,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [fallbackBgColor, gradientEnd(fallbackBgColor)],
                           ),
-                        )
-                      : Container(
-                          height: metrics.tileImageSize,
-                          width: metrics.tileImageSize,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [fallbackBgColor, gradientEnd(fallbackBgColor)],
-                            ),
-                          ),
-                          child: Icon(fallbackIcon, color: Colors.white, size: 40),
-                        );
+                        ),
+                        child: Icon(fallbackIcon, color: Colors.white, size: 40),
+                      ),
+                    );
                 }
               } else {
                 artworkWidget = Container(
@@ -961,6 +956,9 @@ class _HomePageState extends State<HomePage> {
             imageUrl: artworkPath,
             width: size,
             height: size,
+            memCacheWidth: 200,
+            memCacheHeight: 200,
+            filterQuality: FilterQuality.low,
             fit: BoxFit.cover,
             errorWidget: (_, __, ___) => Container(
               width: size,
@@ -972,20 +970,23 @@ class _HomePageState extends State<HomePage> {
         }
       } else {
         final file = File(artworkPath);
-        if (file.existsSync()) {
-          return Image.file(
-            file,
+        // No existsSync() — Image.file loads asynchronously;
+        // missing files are handled by errorBuilder without blocking the UI thread.
+        return Image.file(
+          file,
+          width: size,
+          height: size,
+          cacheWidth: 200,
+          cacheHeight: 200,
+          filterQuality: FilterQuality.low,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Container(
             width: size,
             height: size,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => Container(
-              width: size,
-              height: size,
-              color: fallbackBg,
-              child: Icon(fallbackIcon, color: fallbackIconColor, size: size * 0.5),
-            ),
-          );
-        }
+            color: fallbackBg,
+            child: Icon(fallbackIcon, color: fallbackIconColor, size: size * 0.5),
+          ),
+        );
       }
     }
     return Container(

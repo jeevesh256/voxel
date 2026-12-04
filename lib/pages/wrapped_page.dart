@@ -7,6 +7,7 @@ import '../services/audio_service.dart';
 import '../services/artwork_validator.dart';
 import '../services/radio_playback_guard.dart';
 import '../widgets/voxel_toast.dart';
+import '../utils/artist_utils.dart';
 
 class WrappedPage extends StatefulWidget {
   const WrappedPage({super.key});
@@ -17,7 +18,6 @@ class WrappedPage extends StatefulWidget {
 
 class _WrappedPageState extends State<WrappedPage> {
   static final RegExp _cleanArtistRegex = RegExp(r'\s*\([^)]*\)|\s*\[[^\]]*\]');
-  static final RegExp _splitArtistRegex = RegExp(r'\s*,\s*|\s*&\s*|\s+(?:feat\.?|ft\.?|x|vs\.?)\s+', caseSensitive: false);
   static final RegExp _songCountRegex = RegExp(r'^\d+\s*songs?$', caseSensitive: false);
 
   @override
@@ -45,11 +45,7 @@ class _WrappedPageState extends State<WrappedPage> {
     // Top Artists (by listening time in seconds, splitting compound artist names)
     List<String> splitCompoundArtists(String raw) {
       final clean = raw.replaceAll(_cleanArtistRegex, '').trim();
-      return clean
-          .split(_splitArtistRegex)
-          .map((a) => a.trim())
-          .where((a) => a.isNotEmpty)
-          .toList();
+      return ArtistUtils.splitArtists(clean);
     }
 
     final Map<String, double> artistSecs = {};

@@ -108,8 +108,12 @@ class PersistentOverlayState extends State<PersistentOverlay>
       _stableBottomInset = rawBottomInset;
     }
     final bottomInset = _stableBottomInset;
-    final audioService = context.watch<AudioPlayerService>();
-    final isPlayerVisible = audioService.isMiniPlayerVisible;
+    // Use context.select to scope rebuilds to only isMiniPlayerVisible changes.
+    // Previously context.watch<AudioPlayerService>() caused the entire overlay
+    // (including nav bar and all children) to rebuild on every audio service change.
+    final isPlayerVisible = context.select<AudioPlayerService, bool>(
+      (s) => s.isMiniPlayerVisible,
+    );
     if (!isPlayerVisible && _playerController.value > 0.0) {
       _playerController.value = 0.0;
     }

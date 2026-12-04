@@ -525,7 +525,6 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
         final isLiked = audioService.isFileLiked(_song.filePath);
 
         return SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -724,7 +723,6 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
 
   Widget _buildInfoTab(ColorScheme scheme) {
     return SingleChildScrollView(
-      physics: const ClampingScrollPhysics(),
       padding: const EdgeInsets.symmetric(horizontal: 24),
       child: Column(
         children: [

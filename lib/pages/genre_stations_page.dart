@@ -97,13 +97,20 @@ class _GenreStationsPageState extends State<GenreStationsPage> {
       ),
       body: CustomScrollView(
         controller: _scrollController,
-        physics: const ClampingScrollPhysics(),
         slivers: [
           // Hero header
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: 360,
-              child: Stack(
+          SliverAppBar(
+            primary: false,
+            toolbarHeight: 0,
+            automaticallyImplyLeading: false,
+            expandedHeight: 360,
+            stretch: true,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            flexibleSpace: FlexibleSpaceBar(
+              collapseMode: CollapseMode.pin,
+              stretchModes: const [StretchMode.zoomBackground],
+              background: Stack(
                 fit: StackFit.expand,
                 children: [
                   CachedNetworkImage(

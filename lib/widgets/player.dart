@@ -4,6 +4,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 
 import 'package:provider/provider.dart';
 import 'package:palette_generator/palette_generator.dart';
@@ -102,7 +103,25 @@ class _DragSafeButtonState extends State<_DragSafeButton> {
 }
 
 class _SlidingPlayerState extends State<SlidingPlayer> {
+  // Cache the combined stream so a new broadcast isn't created on every build().
+  // asBroadcastStream() creates a new StreamController each call — doing that
+  // inside build() would leak subscriptions on every rebuild.
+  Stream<(PlayerState, MediaItem?)>? _playerStream;
+  AudioPlayerService? _cachedAudioService;
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final audioService = context.read<AudioPlayerService>();
+    if (_cachedAudioService != audioService) {
+      _cachedAudioService = audioService;
+      _playerStream = Rx.combineLatest2(
+        audioService.player.playerStateStream,
+        audioService.currentMediaStream,
+        (PlayerState state, MediaItem? media) => (state, media),
+      ).asBroadcastStream();
+    }
+  }
 
   void _handleDragUpdate(DragUpdateDetails details) {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -168,11 +187,7 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
     final audioService = context.watch<AudioPlayerService>();
 
     return StreamBuilder<(PlayerState, MediaItem?)>(
-      stream: Rx.combineLatest2(
-        audioService.player.playerStateStream,
-        audioService.currentMediaStream,
-        (state, media) => (state, media),
-      ).asBroadcastStream(),
+      stream: _playerStream,
       builder: (context, snapshot) {
         final isRadio = audioService.isRadioPlaying;
         final radio = audioService.currentRadioStation;
@@ -622,11 +637,12 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
     Widget artwork;
 
     if (isRadio && radio != null && radio.artworkUrl.isNotEmpty && isValidArtwork(radio.artworkUrl)) {
-      artwork = Image.network(
-        radio.artworkUrl,
+      artwork = CachedNetworkImage(
+        imageUrl: radio.artworkUrl,
         fit: BoxFit.cover,
         filterQuality: FilterQuality.medium,
-        errorBuilder: (_, __, ___) => getFallbackIcon(true),
+        errorWidget: (_, __, ___) => getFallbackIcon(true),
+        placeholder: (_, __) => getFallbackIcon(true),
       );
     } else if (metadata?.artUri != null) {
       final artUrlStr = metadata!.artUri!.toString();
@@ -1088,11 +1104,12 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(vsync: this)
-      ..addListener(() {
-        // controller.value is 0..1; we apply it to offset when active
-        if (_shouldScroll) setState(() {});
-      });
+    // NOTE: We do NOT add a setState listener to _controller here.
+    // Previously `if (_shouldScroll) setState(() {})` was called every animation
+    // frame (60fps), running the LayoutBuilder+TextPainter on every tick.
+    // Instead, the inner AnimatedBuilder in build() scopes repaints to only
+    // the scrolling text Stack, without touching parent layout.
+    _controller = AnimationController(vsync: this);
   }
 
   @override
@@ -1276,9 +1293,12 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
               child: Stack(
                 clipBehavior: Clip.hardEdge,
                 children: [
-                  // Continuous loop: draw two copies with a small gap and translate
-                  // them left by controller.value * loopDistance so the motion loops.
-                  Builder(builder: (context) {
+                  // Use AnimatedBuilder to scope per-frame rebuilds to only this
+                  // scrolling Stack, preventing the LayoutBuilder+TextPainter above
+                  // from re-running on every animation tick.
+                  AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
                     final double gap = widget.gap;
                     final loopDistance = _textWidth + gap;
                     final left = -(_controller.value * loopDistance);

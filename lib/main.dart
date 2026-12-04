@@ -24,6 +24,7 @@ import 'pages/all_stations_page.dart';
 import 'widgets/persistent_overlay.dart';
 import 'widgets/voxel_toast.dart';
 import 'widgets/player_theme_wrapper.dart';
+import 'utils/m3e_scroll_behavior.dart';
 
 void main() async {
   // Ensure Flutter bindings are initialized
@@ -151,17 +152,19 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Ensure audio service is initialized
-    final audioService = context.watch<AudioPlayerService>();
     final settings = context.watch<SettingsModel>();
     final accentColor = settings.accentColor;
 
-    final currentTrack = audioService.currentTrack;
-    final artPath = currentTrack?.artUri == null
-        ? ''
-        : currentTrack!.artUri!.scheme == 'file'
-            ? currentTrack.artUri!.toFilePath()
-            : currentTrack.artUri!.toString();
+    // Use context.select to only rebuild MaterialApp when the artwork path changes
+    // (i.e. when a new song starts). Previously context.watch<AudioPlayerService>()
+    // caused the entire MaterialApp to rebuild on every notifyListeners() call.
+    final artPath = context.select<AudioPlayerService, String>((svc) {
+      final track = svc.currentTrack;
+      if (track?.artUri == null) return '';
+      return track!.artUri!.scheme == 'file'
+          ? track.artUri!.toFilePath()
+          : track.artUri!.toString();
+    });
 
     if (settings.dynamicThemeFromSong) {
       return PlayerThemeWrapper(
@@ -171,6 +174,7 @@ class MyApp extends StatelessWidget {
           return MaterialApp(
             debugShowCheckedModeBanner: false,
             title: 'Voxel Music Player',
+            scrollBehavior: const M3EScrollBehavior(),
             theme: _buildThemeData(dynamicScheme, extractedColor),
             home: const MusicApp(),
           );
@@ -186,6 +190,7 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Voxel Music Player',
+      scrollBehavior: const M3EScrollBehavior(),
       theme: _buildThemeData(scheme, accentColor),
       home: const MusicApp(),
     );

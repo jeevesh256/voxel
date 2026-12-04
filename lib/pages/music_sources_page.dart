@@ -425,7 +425,6 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
                 final bottomPad = MediaQuery.of(context).padding.bottom + 16.0;
 
                 return CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
                   slivers: [
                     // Subtle Top Action Bar
                     SliverToBoxAdapter(
@@ -709,7 +708,6 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
                 final bottomPad = MediaQuery.of(context).padding.bottom + 16.0;
 
                 return CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
                   slivers: [
                     // 1. Jellyfin Servers Section Header
                     SliverToBoxAdapter(

@@ -311,7 +311,6 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                         if (sequenceState == null || sequenceState.effectiveSequence.isEmpty) {
                           return CustomScrollView(
                             controller: scrollController,
-                            physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                             slivers: [
                               SliverToBoxAdapter(
                                 child: Column(
@@ -382,7 +381,6 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
 
                         return CustomScrollView(
                           controller: scrollController,
-                          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                           slivers: [
                             SliverToBoxAdapter(
                               child: Column(

@@ -19,6 +19,7 @@ import '../widgets/applyable_metadata_item.dart';
 import '../widgets/song_menu_sheet.dart';
 import '../widgets/edit_metadata_sheet.dart';
 import '../widgets/player_theme_wrapper.dart';
+import '../utils/m3e_scroll_behavior.dart';
 import 'dart:typed_data';
 import 'dart:io';
 
@@ -54,54 +55,83 @@ class _ArtistPageState extends State<ArtistPage> {
   void initState() {
     super.initState();
     _metadataCache.initialize();
+    _loadCachedArtistImage();
     _fetchArtistInfo();
-    _loadOrFetchArtistImage();
   }
 
-  Future<void> _loadOrFetchArtistImage() async {
+  Future<void> _loadCachedArtistImage() async {
+    if (widget.artistArtwork != null && widget.artistArtwork!.isNotEmpty) {
+      return;
+    }
     final cacheDir = await getApplicationDocumentsDirectory();
     final safeName = widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
     final filePath = '${cacheDir.path}/artist_img_$safeName.jpg';
     final file = File(filePath);
-    if (await file.exists()) {
+    if (await file.exists() && mounted) {
       setState(() {
         _cachedArtistImagePath = filePath;
       });
-      return;
     }
-    // Try to fetch from iTunes
-    final artistInfo =
-        await _itunesService.searchArtist(artistName: widget.artistName);
-    if (artistInfo != null && artistInfo.artistLinkUrl.isNotEmpty) {
-      // Try to get image from artistLinkUrl (iTunes API does not provide direct artist image, but try to get from albums)
-      final albums = await _itunesService.getArtistAlbumArtworks(
-          artistId: artistInfo.artistId, limit: 1);
-      if (albums.isNotEmpty && albums.first.artworkUrl.isNotEmpty) {
-        try {
-          final resp = await http.get(Uri.parse(albums.first.artworkUrl));
-          if (resp.statusCode >= 200 && resp.statusCode < 300) {
-            await file.writeAsBytes(resp.bodyBytes);
-            setState(() {
-              _cachedArtistImagePath = filePath;
-            });
-            return;
-          }
-        } catch (_) {}
-      }
-    }
-    // If not available, fallback will be handled in build
   }
 
   Future<void> _fetchArtistInfo() async {
     try {
-      final artistInfo =
-          await _itunesService.searchArtist(artistName: widget.artistName);
+      final trackTitles = <String>[];
+      final albumNames = <String>[];
+      final seenAlbums = <String>{};
+      for (final file in widget.songs) {
+        final song = _metadataCache.createSongFromFile(file);
+        if (song.title.isNotEmpty && trackTitles.length < 6) {
+          trackTitles.add(song.title);
+        }
+        final album = song.album.trim();
+        if (album.isNotEmpty &&
+            album.toLowerCase() != 'unknown album' &&
+            seenAlbums.add(album.toLowerCase())) {
+          albumNames.add(album);
+        }
+      }
+
+      final artistInfo = await _itunesService.resolveArtistForLibrary(
+        artistName: widget.artistName,
+        trackTitles: trackTitles,
+        albumNames: albumNames,
+      );
 
       if (artistInfo != null && artistInfo.artistId != 0) {
         final albums = await _itunesService.getArtistAlbumArtworks(
           artistId: artistInfo.artistId,
           limit: 8,
         );
+
+        // If no library artwork exists, cache an artwork from a matching library album
+        if ((widget.artistArtwork == null || widget.artistArtwork!.isEmpty) &&
+            albums.isNotEmpty) {
+          final matchingAlbum = albums.firstWhere(
+            (a) => seenAlbums.any((libA) {
+              final norm = a.albumName.toLowerCase();
+              return norm == libA || norm.contains(libA) || libA.contains(norm);
+            }),
+            orElse: () => albums.first,
+          );
+          if (matchingAlbum.artworkUrl.isNotEmpty) {
+            try {
+              final cacheDir = await getApplicationDocumentsDirectory();
+              final safeName =
+                  widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+              final filePath = '${cacheDir.path}/artist_img_$safeName.jpg';
+              final resp = await http.get(Uri.parse(matchingAlbum.artworkUrl));
+              if (resp.statusCode >= 200 && resp.statusCode < 300) {
+                await File(filePath).writeAsBytes(resp.bodyBytes);
+                if (mounted) {
+                  setState(() {
+                    _cachedArtistImagePath = filePath;
+                  });
+                }
+              }
+            } catch (_) {}
+          }
+        }
 
         if (mounted) {
           setState(() {
@@ -143,63 +173,66 @@ class _ArtistPageState extends State<ArtistPage> {
               return Scaffold(
                 backgroundColor: colorScheme.surface,
       extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
+      appBar: ScrollFadeAppBar(
+        controller: _scrollController,
+        backgroundColor: Theme.of(context).colorScheme.surface,
         preferredSize: const Size.fromHeight(kToolbarHeight + 12),
-        child: AnimatedBuilder(
-          animation: _scrollController,
-          builder: (context, _) {
-            final opacity = ((_scrollController.hasClients
-                        ? _scrollController.offset
-                        : 0.0) /
-                    375.0)
-                .clamp(0.0, 1.0);
-            return AppBar(
-              backgroundColor: Theme.of(context).colorScheme.surface.withOpacity(opacity),
-              elevation: 0,
-              surfaceTintColor: Colors.transparent,
-              toolbarHeight: kToolbarHeight + 12,
-              leading: IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
-              ),
-            );
-          },
+        child: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          surfaceTintColor: Colors.transparent,
+          toolbarHeight: kToolbarHeight + 12,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            onPressed: () => Navigator.pop(context),
+          ),
         ),
       ),
       body: CustomScrollView(
         controller: _scrollController,
+        cacheExtent: 600.0,
         slivers: [
           // Large hero header
-          SliverToBoxAdapter(
-            child: Stack(
-              children: [
-                // Background image with gradient
-                Container(
-                  height: 400,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.grey[900]!,
-                        Colors.black,
-                      ],
+          SliverAppBar(
+            primary: false,
+            toolbarHeight: 0,
+            automaticallyImplyLeading: false,
+            expandedHeight: 400,
+            stretch: true,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            flexibleSpace: FlexibleSpaceBar(
+              collapseMode: CollapseMode.pin,
+              stretchModes: const [StretchMode.zoomBackground],
+              background: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Background image with gradient
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.grey[900]!,
+                          Colors.black,
+                        ],
+                      ),
                     ),
-                  ),
-                  child: Stack(
+                    child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (_cachedArtistImagePath != null &&
-                          _cachedArtistImagePath!.isNotEmpty)
-                        Image.file(
-                          File(_cachedArtistImagePath!),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox(),
-                        )
-                      else if (widget.artistArtwork != null &&
+                      if (widget.artistArtwork != null &&
                           widget.artistArtwork!.isNotEmpty)
                         Image.file(
                           File(widget.artistArtwork!),
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox(),
+                        )
+                      else if (_cachedArtistImagePath != null &&
+                          _cachedArtistImagePath!.isNotEmpty)
+                        Image.file(
+                          File(_cachedArtistImagePath!),
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => const SizedBox(),
                         )
@@ -292,6 +325,7 @@ class _ArtistPageState extends State<ArtistPage> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
 
@@ -396,6 +430,9 @@ class _ArtistPageState extends State<ArtistPage> {
                                   File(song.albumArt),
                                   width: 48,
                                   height: 48,
+                                  cacheWidth: 144,
+                                  cacheHeight: 144,
+                                  filterQuality: FilterQuality.low,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, __, ___) =>
                                       _buildDefaultAlbumArt(48),
@@ -611,7 +648,8 @@ class _ArtistPageState extends State<ArtistPage> {
                 ),
               ),
             ),
-            SliverList.builder(
+            SliverFixedExtentList.builder(
+              itemExtent: 64.0,
               itemCount: widget.songs.length,
               itemBuilder: (context, index) {
                 final file = widget.songs[index];
@@ -619,7 +657,8 @@ class _ArtistPageState extends State<ArtistPage> {
                 final isCurrentPlaying = !audioService.isRadioPlaying &&
                     audioService.currentTrack?.id == file.path;
 
-                return InkWell(
+                return RepaintBoundary(
+                  child: InkWell(
                   onTap: () {
                     audioService.playFileInContext(file, widget.songs, artistName: widget.artistName);
                   },
@@ -642,6 +681,9 @@ class _ArtistPageState extends State<ArtistPage> {
                                   File(song.albumArt),
                                   width: 48,
                                   height: 48,
+                                  cacheWidth: 144,
+                                  cacheHeight: 144,
+                                  filterQuality: FilterQuality.low,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, __, ___) =>
                                       _buildDefaultAlbumArt(48),
@@ -694,6 +736,7 @@ class _ArtistPageState extends State<ArtistPage> {
                         ),
                       ],
                     ),
+                  ),
                   ),
                 );
               },
@@ -1067,7 +1110,7 @@ class _ArtistPageState extends State<ArtistPage> {
       song,
       file,
       accentColor,
-      onAdvancedSearch: () async {
+      onAdvancedSearch: (currentTitle, currentArtist) async {
         Map<String, dynamic>? searchResult;
         await _showMetadataSearchSheet(
           context: context,
@@ -1081,8 +1124,8 @@ class _ArtistPageState extends State<ArtistPage> {
               'albumArt': artPath ?? song.albumArt,
             };
           },
-          currentTitle: song.title,
-          currentArtist: song.artist,
+          currentTitle: currentTitle,
+          currentArtist: currentArtist,
         );
         return searchResult;
       },
@@ -1345,7 +1388,6 @@ class _ArtistPageState extends State<ArtistPage> {
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 6),
                                 itemCount: results.length,
-                                physics: const BouncingScrollPhysics(),
                                 separatorBuilder: (_, __) => Divider(
                                     color: Colors.grey.shade800, height: 1),
                                 itemBuilder: (context, index) {

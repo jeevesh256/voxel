@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../models/settings_model.dart';
 import '../models/song.dart';
+import '../utils/artist_utils.dart';
 import '../services/audio_service.dart';
 import '../services/radio_playback_guard.dart';
 import '../services/storage_service.dart';
@@ -81,6 +82,16 @@ class LibraryPageState extends State<LibraryPage>
   final FocusNode _searchFocus = FocusNode();
   double? _dragStartX;
   String? _appDocumentsPath;
+  Set<String> _existingArtistImages = const {};
+
+  // Cached artist index to avoid O(N) re-parsing on every build
+  int _cachedAudioCount = -1;
+  String _cachedSearchQuery = '';
+  LibrarySortOption? _cachedSortOption;
+  bool? _cachedIsAscending;
+  Map<String, List<File>> _cachedArtistMap = const {};
+  Map<String, String> _cachedArtistAlbumArt = const {};
+  List<String> _cachedDisplayedArtists = const [];
 
   // Per-tab filters are no longer driven by an inline search bar;
   // search lives in LibrarySearchPage. Keep this field as '' so the
@@ -116,12 +127,23 @@ class LibraryPageState extends State<LibraryPage>
 
   Future<void> _loadAppDocumentsPath() async {
     final directory = await getApplicationDocumentsDirectory();
+    final existingImages = <String>{};
+    try {
+      await for (final entity in directory.list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (name.startsWith('artist_img_') && name.endsWith('.jpg')) {
+          existingImages.add(name);
+        }
+      }
+    } catch (_) {}
     if (!mounted) {
       _appDocumentsPath = directory.path;
+      _existingArtistImages = existingImages;
       return;
     }
     setState(() {
       _appDocumentsPath = directory.path;
+      _existingArtistImages = existingImages;
     });
   }
 
@@ -129,8 +151,10 @@ class LibraryPageState extends State<LibraryPage>
     final appPath = _appDocumentsPath;
     if (appPath == null || appPath.isEmpty) return null;
     final safeName = artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-    final filePath = '$appPath/artist_img_$safeName.jpg';
-    if (File(filePath).existsSync()) return filePath;
+    final fileName = 'artist_img_$safeName.jpg';
+    if (_existingArtistImages.contains(fileName)) {
+      return '$appPath/$fileName';
+    }
     return null;
   }
 
@@ -298,7 +322,6 @@ class LibraryPageState extends State<LibraryPage>
         final displayCount = showAll ? displayRadios.length : 5;
 
         return ListView.builder(
-          physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.only(top: 8, bottom: bottomPad),
           itemCount: displayCount + (showAll ? 0 : 1),
           itemBuilder: (context, index) {
@@ -428,7 +451,9 @@ class LibraryPageState extends State<LibraryPage>
                     ? CachedNetworkImage(
                         imageUrl: radio.artworkUrl as String,
                         fit: BoxFit.cover,
-                        filterQuality: FilterQuality.high,
+                        filterQuality: FilterQuality.low,
+                        memCacheWidth: 96,
+                        memCacheHeight: 96,
                         errorListener: (_) {},
                         placeholder: (_, __) => Container(
                           color: Theme.of(context).colorScheme.primaryContainer,
@@ -554,7 +579,6 @@ class LibraryPageState extends State<LibraryPage>
         }
 
         return ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.only(top: 8, bottom: bottomPad),
           children: [
             // ── System playlists ──
@@ -881,6 +905,9 @@ class LibraryPageState extends State<LibraryPage>
                   children: [
                     Image.file(
                       File(playlist.artworkPath as String),
+                      cacheWidth: 168,
+                      cacheHeight: 168,
+                      filterQuality: FilterQuality.low,
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) =>
                           _coloredPlaylistThumb(accentColor, gradientEnd),
@@ -965,6 +992,9 @@ class LibraryPageState extends State<LibraryPage>
                   children: [
                     Image.file(
                       File(folder.artworkPath!),
+                      cacheWidth: 168,
+                      cacheHeight: 168,
+                      filterQuality: FilterQuality.low,
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) =>
                           _coloredPinnedFolderThumb(accentColor, gradientEnd, folder.type),
@@ -1043,9 +1073,7 @@ class LibraryPageState extends State<LibraryPage>
   }
 
   List<String> _splitCompoundArtists(String rawArtist) {
-    return rawArtist
-        .split(RegExp(r'\s*,\s*|\s*&\s*|\s+(?:feat\.?|ft\.?|x)\s+',
-            caseSensitive: false))
+    return ArtistUtils.splitArtists(rawArtist)
         .map(_normalizeArtistToken)
         .where((a) => a.isNotEmpty)
         .toList();
@@ -1085,70 +1113,82 @@ class LibraryPageState extends State<LibraryPage>
   }
 
   Widget _buildArtistsView(double bottomPad) {
-    final audioService = context.watch<AudioPlayerService>();
-    final audioFiles = audioService.getPlaylistSongs('offline');
-    final artistMap = <String, List<File>>{};
-    final artistAlbumArt = <String, String>{};
+    final audioFiles = context.select<AudioPlayerService, List<File>>(
+      (s) => s.getPlaylistSongs('offline'),
+    );
 
-    // For each artist, find the first song with a local album art file (from iTunes enrichment)
-    for (var file in audioFiles) {
-      final song = _metadataCache.createSongFromFile(file);
-      final rawArtist = song.artist;
-      if (rawArtist == 'Unknown Artist' || rawArtist.isEmpty) continue;
+    if (_cachedAudioCount != audioFiles.length ||
+        _cachedSearchQuery != _searchQuery ||
+        _cachedSortOption != _sortOption ||
+        _cachedIsAscending != _isAscending) {
+      final artistMap = <String, List<File>>{};
+      final artistAlbumArt = <String, String>{};
 
-      final artistsByKey = <String, String>{};
-      for (final artist in [
-        ..._splitCompoundArtists(rawArtist),
-        ..._extractFeaturedArtistsFromTitle(song.title),
-      ]) {
-        final normalized = _normalizeArtistToken(artist);
-        if (normalized.isEmpty) continue;
-        artistsByKey.putIfAbsent(normalized.toLowerCase(), () => normalized);
-      }
+      for (var file in audioFiles) {
+        final song = _metadataCache.createSongFromFile(file);
+        final rawArtist = song.artist;
+        if (rawArtist == 'Unknown Artist' || rawArtist.isEmpty) continue;
 
-      for (final artist in artistsByKey.values) {
-        artistMap.putIfAbsent(artist, () => []).add(file);
-        // Prefer local file album art (downloaded from iTunes enrichment)
-        if (!artistAlbumArt.containsKey(artist) && song.albumArt.isNotEmpty) {
-          // Only use if it's a local file path (not a URL)
-          if (!song.albumArt.startsWith('http') &&
-              File(song.albumArt).existsSync()) {
+        final artistsByKey = <String, String>{};
+        for (final artist in [
+          ..._splitCompoundArtists(rawArtist),
+          ..._extractFeaturedArtistsFromTitle(song.title),
+        ]) {
+          final normalized = _normalizeArtistToken(artist);
+          if (normalized.isEmpty) continue;
+          artistsByKey.putIfAbsent(normalized.toLowerCase(), () => normalized);
+        }
+
+        for (final artist in artistsByKey.values) {
+          artistMap.putIfAbsent(artist, () => []).add(file);
+          if (!artistAlbumArt.containsKey(artist) &&
+              song.albumArt.isNotEmpty &&
+              !song.albumArt.startsWith('http')) {
             artistAlbumArt[artist] = song.albumArt;
           }
         }
       }
+
+      final allArtistNames = artistMap.keys.toList();
+      final displayedArtists = _searchQuery.isEmpty
+          ? List<String>.from(allArtistNames)
+          : allArtistNames
+              .where((a) => a.toLowerCase().contains(_searchQuery.toLowerCase()))
+              .toList();
+
+      if (_sortOption == LibrarySortOption.name) {
+        displayedArtists.sort((a, b) {
+          final cmp = a.toLowerCase().compareTo(b.toLowerCase());
+          return _isAscending ? cmp : -cmp;
+        });
+      } else {
+        displayedArtists.sort((a, b) {
+          final cmp = artistMap[a]!.length.compareTo(artistMap[b]!.length);
+          return _isAscending ? cmp : -cmp;
+        });
+      }
+
+      _cachedAudioCount = audioFiles.length;
+      _cachedSearchQuery = _searchQuery;
+      _cachedSortOption = _sortOption;
+      _cachedIsAscending = _isAscending;
+      _cachedArtistMap = artistMap;
+      _cachedArtistAlbumArt = artistAlbumArt;
+      _cachedDisplayedArtists = displayedArtists;
     }
 
-    final allArtistNames = artistMap.keys.toList();
-
-    // Filter by search query
-    var displayedArtists = _searchQuery.isEmpty
-        ? List<String>.from(allArtistNames)
-        : allArtistNames
-            .where((a) => a.toLowerCase().contains(_searchQuery.toLowerCase()))
-            .toList();
-
-    // Sort artists
-    if (_sortOption == LibrarySortOption.name) {
-      displayedArtists.sort((a, b) {
-        final cmp = a.toLowerCase().compareTo(b.toLowerCase());
-        return _isAscending ? cmp : -cmp;
-      });
-    } else {
-      displayedArtists.sort((a, b) {
-        final cmp = artistMap[a]!.length.compareTo(artistMap[b]!.length);
-        return _isAscending ? cmp : -cmp;
-      });
-    }
+    final artistMap = _cachedArtistMap;
+    final artistAlbumArt = _cachedArtistAlbumArt;
+    final displayedArtists = _cachedDisplayedArtists;
 
     if (displayedArtists.isEmpty) {
       return Center(
         child: _buildEmptyState(
-          icon: allArtistNames.isEmpty
+          icon: artistMap.isEmpty
               ? Icons.person_outline_rounded
               : Icons.search_off_rounded,
-          title: allArtistNames.isEmpty ? 'No artists found' : 'No matches',
-          subtitle: allArtistNames.isEmpty
+          title: artistMap.isEmpty ? 'No artists found' : 'No matches',
+          subtitle: artistMap.isEmpty
               ? 'Add songs with artist metadata to see them here'
               : 'Try a different search term',
         ),
@@ -1156,8 +1196,8 @@ class LibraryPageState extends State<LibraryPage>
     }
 
     return ListView.builder(
-      physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.only(top: 8, bottom: bottomPad),
+      itemExtent: 72.0,
       itemCount: displayedArtists.length,
       itemBuilder: (context, index) {
         final artist = displayedArtists[index];
@@ -1165,48 +1205,54 @@ class LibraryPageState extends State<LibraryPage>
         final cachedArtistImage = _cachedArtistImagePath(artist);
         final albumArt = cachedArtistImage ?? artistAlbumArt[artist];
 
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: () => pushMaterialPage(
-              context,
-              ArtistPage(
-                artistName: artist,
-                songs: songs,
-                artistArtwork: albumArt,
+        return RepaintBoundary(
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => pushMaterialPage(
+                context,
+                ArtistPage(
+                  artistName: artist,
+                  songs: songs,
+                  artistArtwork: albumArt,
+                ),
               ),
-            ),
-            splashColor: Colors.white.withOpacity(0.04),
-            highlightColor: Colors.white.withOpacity(0.03),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: [
-                  _buildArtistAvatar(albumArt, artist),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          artist,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 15,
+              splashColor: Colors.white.withOpacity(0.04),
+              highlightColor: Colors.white.withOpacity(0.03),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(
+                  children: [
+                    _buildArtistAvatar(albumArt, artist),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            artist,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '${songs.length} ${songs.length == 1 ? 'song' : 'songs'}',
-                          style:
-                              TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
-                        ),
-                      ],
+                          const SizedBox(height: 3),
+                          Text(
+                            '${songs.length} ${songs.length == 1 ? 'song' : 'songs'}',
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                                fontSize: 13),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1228,6 +1274,9 @@ class LibraryPageState extends State<LibraryPage>
         child: albumArt != null && albumArt.isNotEmpty
             ? Image.file(
                 File(albumArt),
+                cacheWidth: 168,
+                cacheHeight: 168,
+                filterQuality: FilterQuality.low,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) =>
                     _initialsAvatar(initials, avatarColor),

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import '../utils/artist_utils.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:path_provider/path_provider.dart';
@@ -86,12 +87,7 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
   }
 
   List<String> _splitCompoundArtists(String raw) {
-    return raw
-        .split(RegExp(r'(?:,|;|&|\band\b|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bx\b)',
-            caseSensitive: false))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
+    return ArtistUtils.splitArtists(raw);
   }
 
   List<String> _extractFeaturedArtistsFromTitle(String title) {
@@ -149,6 +145,9 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
         height: 56,
         child: playlist.artworkPath != null && (playlist.artworkPath as String).isNotEmpty
             ? Image.file(File(playlist.artworkPath as String),
+                cacheWidth: 168,
+                cacheHeight: 168,
+                filterQuality: FilterQuality.low,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => _coloredPlaylistThumb(accentColor))
             : _coloredPlaylistThumb(accentColor),
@@ -178,6 +177,9 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
         height: 56,
         child: folder.artworkPath != null && (folder.artworkPath as String).isNotEmpty
             ? Image.file(File(folder.artworkPath as String),
+                cacheWidth: 168,
+                cacheHeight: 168,
+                filterQuality: FilterQuality.low,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) =>
                     _coloredPinnedFolderThumb(accentColor, folder.type as String))
@@ -196,6 +198,9 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
       child: ClipOval(
         child: albumArt != null && albumArt.isNotEmpty
             ? Image.file(File(albumArt),
+                cacheWidth: 168,
+                cacheHeight: 168,
+                filterQuality: FilterQuality.low,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) =>
                     _initialsAvatar(initials, avatarColor))
@@ -518,8 +523,7 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
             artistMap.putIfAbsent(artist, () => []).add(file);
             if (!artistAlbumArt.containsKey(artist) &&
                 song.albumArt.isNotEmpty &&
-                !song.albumArt.startsWith('http') &&
-                File(song.albumArt).existsSync()) {
+                !song.albumArt.startsWith('http')) {
               artistAlbumArt[artist] = song.albumArt;
             }
           }
@@ -709,7 +713,6 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
         }
 
         return ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.only(top: 4, bottom: bottomPad),
           children: [
             if (playlistItems.isNotEmpty) ...[

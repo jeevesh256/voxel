@@ -23,7 +23,9 @@ class PlayerThemeWrapper extends StatefulWidget {
 }
 
 class _PlayerThemeWrapperState extends State<PlayerThemeWrapper> {
+  static const int _maxCacheSize = 30;
   static final Map<String, _ThemeCacheEntry> _cache = {};
+  static final List<String> _cacheKeyOrder = []; // tracks insertion order for LRU eviction
   
   ColorScheme? _currentScheme;
   Color? _extractedColor;
@@ -161,7 +163,16 @@ class _PlayerThemeWrapperState extends State<PlayerThemeWrapper> {
         brightness: Brightness.dark,
       );
 
+      // LRU cache insertion: evict oldest entry when cap is exceeded
+      if (!_cache.containsKey(art)) {
+        if (_cache.length >= _maxCacheSize && _cacheKeyOrder.isNotEmpty) {
+          final oldest = _cacheKeyOrder.removeAt(0);
+          _cache.remove(oldest);
+        }
+        _cacheKeyOrder.add(art);
+      }
       _cache[art] = _ThemeCacheEntry(scheme: scheme, color: seedColor);
+
 
       if (mounted && _lastArtPath == art) {
         setState(() {

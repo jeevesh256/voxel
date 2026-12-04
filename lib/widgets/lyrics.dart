@@ -550,7 +550,6 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
                 builder: (context, constraints) {
                   return SingleChildScrollView(
                     controller: _scrollController,
-                    physics: const BouncingScrollPhysics(),
                     padding: EdgeInsets.only(
                       top: 16.0,
                       bottom: constraints.maxHeight * 0.5 + 60,
@@ -625,7 +624,6 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               return SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
                 padding: EdgeInsets.only(
                   top: 16.0,
                   bottom: constraints.maxHeight * 0.5 + 60,

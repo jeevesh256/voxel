@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../utils/artist_utils.dart';
 import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../services/audio_service.dart';
@@ -389,9 +390,7 @@ class SearchPageState extends State<SearchPage>
     }
 
     final seen = <String>{};
-    final artists = trimmed
-        .split(RegExp(r'\s*,\s*|\s*&\s*|\s+(?:feat\.?|ft\.?|x)\s+',
-            caseSensitive: false))
+    final artists = ArtistUtils.splitArtists(trimmed)
         .map((a) {
           var cleaned = a.trim();
           // Remove leading/trailing brackets, parentheses, and punctuation
@@ -1116,7 +1115,6 @@ class SearchPageState extends State<SearchPage>
         return false;
       },
       child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (_query.isEmpty && _searchFocus.hasFocus) ...[
             if (_recentSearches.isNotEmpty)
@@ -1242,7 +1240,6 @@ class SearchPageState extends State<SearchPage>
         return false;
       },
       child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (_query.isEmpty)
             SliverFillRemaining(
@@ -1321,7 +1318,6 @@ class SearchPageState extends State<SearchPage>
         return false;
       },
       child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (_query.isEmpty)
             SliverFillRemaining(
@@ -1398,7 +1394,6 @@ class SearchPageState extends State<SearchPage>
         return false;
       },
       child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (_query.isEmpty)
             SliverFillRemaining(

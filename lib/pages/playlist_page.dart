@@ -16,6 +16,7 @@ import '../models/custom_playlist.dart';
 import '../models/song.dart';
 import '../widgets/voxel_toast.dart';
 import '../widgets/player_theme_wrapper.dart';
+import '../utils/m3e_scroll_behavior.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:http/http.dart' as http;
 import 'dart:typed_data';
@@ -466,7 +467,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
       song,
       file,
       accentColor,
-      onAdvancedSearch: () async {
+      onAdvancedSearch: (currentTitle, currentArtist) async {
         Map<String, dynamic>? searchResult;
         await _showMetadataSearchSheet(
           context: context,
@@ -482,8 +483,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
               'albumArt': artPath ?? song.albumArt,
             };
           },
-          currentTitle: song.title,
-          currentArtist: song.artist,
+          currentTitle: currentTitle,
+          currentArtist: currentArtist,
         );
         return searchResult;
       },
@@ -768,7 +769,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 6),
                                 itemCount: results.length,
-                                physics: const BouncingScrollPhysics(),
                                 separatorBuilder: (_, __) => Divider(
                                     color: Colors.grey.shade800, height: 1),
                                 itemBuilder: (context, index) {
@@ -1046,84 +1046,87 @@ class _PlaylistPageState extends State<PlaylistPage> {
               return Scaffold(
                 backgroundColor: colorScheme.surface,
       extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
+      appBar: ScrollFadeAppBar(
+        controller: _scrollController,
+        backgroundColor: Theme.of(context).colorScheme.surface,
         preferredSize: const Size.fromHeight(kToolbarHeight + 12),
-        child: AnimatedBuilder(
-          animation: _scrollController,
-          builder: (context, _) {
-            final opacity = ((_scrollController.hasClients
-                        ? _scrollController.offset
-                        : 0.0) /
-                    375.0)
-                .clamp(0.0, 1.0);
-            return AppBar(
-              backgroundColor: Theme.of(context).colorScheme.surface.withOpacity(opacity),
-              elevation: 0,
-              surfaceTintColor: Colors.transparent,
-              toolbarHeight: kToolbarHeight + 12,
-              leading: IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
+        child: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          surfaceTintColor: Colors.transparent,
+          toolbarHeight: kToolbarHeight + 12,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            onPressed: () => Navigator.pop(context),
+          ),
+          actions: [
+            _buildSortMenu(
+              _playlistColor,
+              _playlistColorSubtle,
+              iconColor: Colors.white,
+            ),
+            if (isCustomPlaylist)
+              IconButton(
+                icon: const Icon(Icons.more_vert, color: Colors.white),
+                tooltip: 'Playlist options',
+                onPressed: () =>
+                    _showPlaylistOptionsSheet(customPlaylist!),
               ),
-              actions: [
-                _buildSortMenu(
-                  _playlistColor,
-                  _playlistColorSubtle,
-                  iconColor: Colors.white,
-                ),
-                if (isCustomPlaylist)
-                  IconButton(
-                    icon: const Icon(Icons.more_vert, color: Colors.white),
-                    tooltip: 'Playlist options',
-                    onPressed: () =>
-                        _showPlaylistOptionsSheet(customPlaylist!),
-                  ),
-                if (!_isSearching)
-                  IconButton(
-                    icon: const Icon(Icons.search, color: Colors.white),
-                    onPressed: () {
-                      setState(() {
-                        _isSearching = true;
-                      });
-                    },
-                  ),
-                if (_isSearching)
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () {
-                      setState(() {
-                        _isSearching = false;
-                        _searchQuery = '';
-                        _searchController.clear();
-                      });
-                      _clearSongCache();
-                    },
-                  ),
-              ],
-            );
-          },
+            if (!_isSearching)
+              IconButton(
+                icon: const Icon(Icons.search, color: Colors.white),
+                onPressed: () {
+                  setState(() {
+                    _isSearching = true;
+                  });
+                },
+              ),
+            if (_isSearching)
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: () {
+                  setState(() {
+                    _isSearching = false;
+                    _searchQuery = '';
+                    _searchController.clear();
+                  });
+                  _clearSongCache();
+                },
+              ),
+          ],
         ),
       ),
       body: CustomScrollView(
         controller: _scrollController,
+        cacheExtent: 600.0,
         slivers: [
           // Hero header
-          SliverToBoxAdapter(
-            child: Stack(
-              children: [
-                Container(
-                  height: 380,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Theme.of(context).colorScheme.surfaceContainerLow,
-                        Theme.of(context).colorScheme.surface,
-                      ],
+          SliverAppBar(
+            primary: false,
+            toolbarHeight: 0,
+            automaticallyImplyLeading: false,
+            expandedHeight: 380,
+            stretch: true,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            flexibleSpace: FlexibleSpaceBar(
+              collapseMode: CollapseMode.pin,
+              stretchModes: const [StretchMode.zoomBackground],
+              background: Stack(
+                fit: StackFit.expand,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Theme.of(context).colorScheme.surfaceContainerLow,
+                          Theme.of(context).colorScheme.surface,
+                        ],
+                      ),
                     ),
-                  ),
-                  child: Stack(
+                    child: Stack(
                     fit: StackFit.expand,
                     children: [
                       // Artwork or icon background
@@ -1224,6 +1227,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
 
@@ -1338,7 +1342,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
           ),
 
           // Songs list
-          SliverList.builder(
+          SliverFixedExtentList.builder(
+            itemExtent: 72.0,
             itemCount: songs.length,
             itemBuilder: (context, index) {
               final file = songs[index];
@@ -1617,32 +1622,17 @@ class _OptimizedSongTileState extends State<_OptimizedSongTile>
 
   Widget _buildAlbumArt() {
     if (_cachedSong.albumArt.isNotEmpty) {
-      return RepaintBoundary(
-        child: Container(
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Image.file(
+          File(_cachedSong.albumArt),
           width: 50,
           height: 50,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(6),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black26,
-                blurRadius: 4,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: Image.file(
-              File(_cachedSong.albumArt),
-              width: 50,
-              height: 50,
-              fit: BoxFit.cover,
-              cacheWidth: 150,
-              cacheHeight: 150,
-              errorBuilder: (_, __, ___) => _buildFallbackIcon(),
-            ),
-          ),
+          fit: BoxFit.cover,
+          cacheWidth: 150,
+          cacheHeight: 150,
+          filterQuality: FilterQuality.low,
+          errorBuilder: (_, __, ___) => _buildFallbackIcon(),
         ),
       );
     }
