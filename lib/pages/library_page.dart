@@ -227,9 +227,10 @@ class LibraryPageState extends State<LibraryPage>
       appBar: AppBar(
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        titleSpacing: 0,
         toolbarHeight: 68,
         title: const Padding(
-          padding: EdgeInsets.only(bottom: 8),
+          padding: EdgeInsets.fromLTRB(16, 0, 0, 8),
           child: Text(
             'Library',
             style: TextStyle(
@@ -635,7 +636,7 @@ class LibraryPageState extends State<LibraryPage>
                   icon: Icons.favorite_rounded,
                 ),
                 title: 'Liked Songs',
-                subtitle: '$likedCount songs',
+                subtitle: '$likedCount ${likedCount == 1 ? 'song' : 'songs'}',
                 onTap: () => pushMaterialPage(
                   context,
                   const PlaylistPage(
@@ -653,7 +654,7 @@ class LibraryPageState extends State<LibraryPage>
                   icon: Icons.offline_pin_rounded,
                 ),
                 title: 'Offline',
-                subtitle: '$offlineCount songs',
+                subtitle: '$offlineCount ${offlineCount == 1 ? 'song' : 'songs'}',
                 onTap: () => pushMaterialPage(
                   context,
                   const PlaylistPage(
@@ -666,14 +667,15 @@ class LibraryPageState extends State<LibraryPage>
 
             // ── My Playlists header ──
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 4, 4),
+              padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
               child: Row(
                 children: [
                   const Text(
                     'My Playlists',
                     style: TextStyle(
-                      fontSize: 18,
+                      fontSize: 20,
                       fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
                     ),
                   ),
                   const Spacer(),
@@ -1247,8 +1249,8 @@ class LibraryPageState extends State<LibraryPage>
     }
 
     return ListView.builder(
-      padding: EdgeInsets.only(top: 8, bottom: bottomPad),
-      itemExtent: 72.0,
+      padding: EdgeInsets.only(top: 10, bottom: bottomPad),
+      itemExtent: 80.0,
       itemCount: displayedArtists.length,
       itemBuilder: (context, index) {
         final artist = displayedArtists[index];
@@ -1271,11 +1273,11 @@ class LibraryPageState extends State<LibraryPage>
               splashColor: Colors.white.withOpacity(0.04),
               highlightColor: Colors.white.withOpacity(0.03),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 child: Row(
                   children: [
                     _buildArtistAvatar(albumArt, artist),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1285,12 +1287,12 @@ class LibraryPageState extends State<LibraryPage>
                             artist,
                             style: const TextStyle(
                               fontWeight: FontWeight.w600,
-                              fontSize: 15,
+                              fontSize: 16,
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 4),
                           Text(
                             '${songs.length} ${songs.length == 1 ? 'song' : 'songs'}',
                             style: TextStyle(
@@ -1327,12 +1329,17 @@ class LibraryPageState extends State<LibraryPage>
       final prefs = await SharedPreferences.getInstance();
       final itunes = ITunesService();
 
-      // Clean up orphaned artist_img_*.jpg files for artists no longer in library
+      // Keep cached portraits for both library artists and recently searched
+      // online artists; only trim non-library portraits if cache grows large.
       final activeFileNames = artists
           .map((a) => 'artist_img_${a.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}.jpg')
           .toSet();
-      for (final fileName in _existingArtistImages.toList()) {
-        if (!activeFileNames.contains(fileName)) {
+      final nonLibraryFiles = _existingArtistImages
+          .where((fileName) => !activeFileNames.contains(fileName))
+          .toList();
+      if (_existingArtistImages.length > 200 && nonLibraryFiles.isNotEmpty) {
+        final excess = _existingArtistImages.length - 200;
+        for (final fileName in nonLibraryFiles.take(excess)) {
           try {
             await File('$appPath/$fileName').delete();
             _existingArtistImages.remove(fileName);

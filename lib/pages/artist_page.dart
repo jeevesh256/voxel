@@ -28,12 +28,14 @@ class ArtistPage extends StatefulWidget {
   final String artistName;
   final List<File> songs;
   final String? artistArtwork;
+  final ITunesArtist? initialArtistInfo;
 
   const ArtistPage({
     super.key,
     required this.artistName,
     required this.songs,
     this.artistArtwork,
+    this.initialArtistInfo,
   });
 
   @override
@@ -56,7 +58,9 @@ class _ArtistPageState extends State<ArtistPage> {
   void initState() {
     super.initState();
     _metadataCache.initialize();
-    final cachedArtist = _itunesService.getCachedArtistSync(widget.artistName);
+    final cachedArtist = (widget.songs.isEmpty && widget.initialArtistInfo != null)
+        ? widget.initialArtistInfo
+        : _itunesService.getCachedArtistSync(widget.artistName);
     if (cachedArtist != null) {
       _artistInfo = cachedArtist;
       final cachedAlbums =
@@ -109,12 +113,16 @@ class _ArtistPageState extends State<ArtistPage> {
       }
 
       // Run iTunes artist resolution and portrait fetching in parallel
-      final artistFuture = _itunesService.resolveArtistForLibrary(
-        artistName: widget.artistName,
-        trackTitles: trackTitles,
-        albumNames: albumNames,
-        rawArtistCredits: rawArtistCredits,
-      );
+      final artistFuture = (widget.songs.isEmpty &&
+              widget.initialArtistInfo != null &&
+              widget.initialArtistInfo!.artistId != 0)
+          ? Future.value(widget.initialArtistInfo)
+          : _itunesService.resolveArtistForLibrary(
+              artistName: widget.artistName,
+              trackTitles: trackTitles,
+              albumNames: albumNames,
+              rawArtistCredits: rawArtistCredits,
+            );
 
       final cacheDirFuture = getApplicationDocumentsDirectory();
       final prefsFuture = SharedPreferences.getInstance();
@@ -173,6 +181,7 @@ class _ArtistPageState extends State<ArtistPage> {
                 resp.statusCode < 300 &&
                 resp.bodyBytes.isNotEmpty) {
               await File(filePath).writeAsBytes(resp.bodyBytes);
+              PaintingBinding.instance.imageCache.evict(FileImage(File(filePath)));
               await prefs.setBool(verifiedKey, true);
               _metadataCache.notifyArtworkUpdated(filePath);
               if (mounted) {
@@ -212,6 +221,46 @@ class _ArtistPageState extends State<ArtistPage> {
   void dispose() {
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Widget _buildHeroArtworkFallback() {
+    final passedArt = widget.artistArtwork;
+    if (passedArt != null && passedArt.isNotEmpty) {
+      if (passedArt.startsWith('http://') || passedArt.startsWith('https://')) {
+        return CachedNetworkImage(
+          imageUrl: passedArt,
+          fit: BoxFit.cover,
+          placeholder: (context, url) => Container(color: Colors.grey[900]),
+          errorWidget: (_, __, ___) => _buildAlbumArtworkFallback(),
+        );
+      }
+      return Image.file(
+        File(passedArt),
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _buildAlbumArtworkFallback(),
+      );
+    }
+    return _buildAlbumArtworkFallback();
+  }
+
+  Widget _buildAlbumArtworkFallback() {
+    if (_albums.isEmpty || _albums.first.artworkUrl.isEmpty) {
+      return const SizedBox();
+    }
+    final url = _albums.first.artworkUrl;
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return CachedNetworkImage(
+        imageUrl: url,
+        fit: BoxFit.cover,
+        placeholder: (context, url) => Container(color: Colors.grey[900]),
+        errorWidget: (_, __, ___) => const SizedBox(),
+      );
+    }
+    return Image.file(
+      File(url),
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => const SizedBox(),
+    );
   }
 
   @override
@@ -282,30 +331,11 @@ class _ArtistPageState extends State<ArtistPage> {
                         Image.file(
                           File(_cachedArtistImagePath!),
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox(),
+                          errorBuilder: (_, __, ___) =>
+                              _buildHeroArtworkFallback(),
                         )
-                      else if (widget.artistArtwork != null &&
-                          widget.artistArtwork!.isNotEmpty)
-                        Image.file(
-                          File(widget.artistArtwork!),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox(),
-                        )
-                      else if (_albums.isNotEmpty && _albums.first.artworkUrl.isNotEmpty)
-                        (_albums.first.artworkUrl.startsWith('http://') || _albums.first.artworkUrl.startsWith('https://'))
-                            ? CachedNetworkImage(
-                                imageUrl: _albums.first.artworkUrl,
-                                fit: BoxFit.cover,
-                                placeholder: (context, url) => Container(
-                                  color: Colors.grey[900],
-                                ),
-                                errorWidget: (_, __, ___) => const SizedBox(),
-                              )
-                            : Image.file(
-                                File(_albums.first.artworkUrl),
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => const SizedBox(),
-                              ),
+                      else
+                        _buildHeroArtworkFallback(),
 
                       // Gradient overlay
                       Container(
@@ -400,10 +430,10 @@ class _ArtistPageState extends State<ArtistPage> {
                         shape: BoxShape.circle,
                       ),
                       child: IconButton(
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.play_arrow_rounded,
                           size: 32,
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.onPrimary,
                         ),
                         onPressed: () {
                           audioService.playFiles(widget.songs, artistName: widget.artistName);
@@ -1165,25 +1195,6 @@ class _ArtistPageState extends State<ArtistPage> {
       song,
       file,
       accentColor,
-      onAdvancedSearch: (currentTitle, currentArtist) async {
-        Map<String, dynamic>? searchResult;
-        await _showMetadataSearchSheet(
-          context: context,
-          accentColor: accentColor,
-          setParentState: (fn) {},
-          onApply: (res, artPath) {
-            searchResult = {
-              'title': res.title,
-              'artist': res.artist,
-              'album': res.album.isNotEmpty ? res.album : 'Unknown',
-              'albumArt': artPath ?? song.albumArt,
-            };
-          },
-          currentTitle: currentTitle,
-          currentArtist: currentArtist,
-        );
-        return searchResult;
-      },
     );
 
     if (result != null && mounted) {

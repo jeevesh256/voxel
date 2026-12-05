@@ -1,7 +1,9 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/radio_station.dart';
 import 'all_stations_page.dart';
@@ -10,9 +12,13 @@ import '../services/audio_service.dart';
 import '../services/radio_browser_service.dart';
 import '../services/radio_playback_guard.dart';
 import '../widgets/voxel_toast.dart';
+import '../widgets/squishy_action_button.dart';
 import 'playlist_page.dart';
 import 'artist_page.dart';
 import 'wrapped_page.dart';
+import 'recents_page.dart';
+import 'latest_releases_page.dart';
+import 'profile_page.dart';
 import '../services/artwork_validator.dart';
 import '../models/recently_played_item.dart';
 
@@ -41,18 +47,21 @@ void pushMaterialPage(BuildContext context, Widget page) {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  final VoidCallback? onOpenProfileDrawer;
+
+  const HomePage({super.key, this.onOpenProfileDrawer});
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  _HomeTileMetrics _homeTileMetrics(BuildContext context) {
+  _HomeTileMetrics _homeTileMetrics(BuildContext context, {double scale = 1.0}) {
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final tileWidth = ((screenWidth - 32.0) * 0.42).clamp(136.0, 168.0);
+    final baseTileWidth = ((screenWidth - 32.0) * 0.34).clamp(116.0, 136.0);
+    final tileWidth = (baseTileWidth * scale).clamp(96.0, 164.0);
     final textScale = MediaQuery.textScaleFactorOf(context).clamp(1.0, 1.3);
-    final rowHeight = tileWidth + 70.0 + ((textScale - 1.0) * 10.0);
+    final rowHeight = tileWidth + 86.0 + ((textScale - 1.0) * 16.0);
 
     return _HomeTileMetrics(
       tileWidth: tileWidth,
@@ -72,45 +81,29 @@ class _HomePageState extends State<HomePage> {
           !audioService.isRadioHidden(station.id);
     }).toList();
     final topStations = validStations.take(10).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 4, 0),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const Text(
-                'Radio Stations',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.3,
-                ),
+    return _buildSectionCard(
+      title: 'Radio Stations',
+      trailing: Material(
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => pushMaterialPage(
+              context, AllStationsPage(stations: validStations)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Text(
+              'See all',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.primary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
               ),
-              const Spacer(),
-              TextButton(
-                onPressed: () =>
-                    pushMaterialPage(context, AllStationsPage(stations: validStations)),
-                style: TextButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  shape: const StadiumBorder(),
-                  textStyle: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.2,
-                  ),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.compact,
-                ),
-                child: const Text('See all'),
-              ),
-            ],
+            ),
           ),
         ),
-        const SizedBox(height: 12),
-        SizedBox(
+      ),
+      child: SizedBox(
           height: metrics.rowHeight,
           child: ListView.builder(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -172,17 +165,18 @@ class _HomePageState extends State<HomePage> {
                                     color: Theme.of(context).colorScheme.onPrimaryContainer, size: 40),
                               ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 10),
                       Text(
                         station.name,
                         style: TextStyle(
                           fontWeight: FontWeight.w600,
-                          fontSize: 16,
+                          fontSize: 14,
+                          height: 1.2,
                           color: isStationActive
                               ? Theme.of(context).colorScheme.primary
-                              : Colors.white,
+                              : Theme.of(context).colorScheme.onSurface,
                         ),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 4),
@@ -202,7 +196,6 @@ class _HomePageState extends State<HomePage> {
             },
           ),
         ),
-      ],
     );
   }
 
@@ -275,11 +268,9 @@ class _HomePageState extends State<HomePage> {
     // Use the defined order from allGenres, only including genres that have stations
     final displayedGenres =
         allGenres.where((genre) => genreMap.containsKey(genre)).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSection('Genre Radios'),
-        SizedBox(
+    return _buildSectionCard(
+      title: 'Genre Radios',
+      child: SizedBox(
           height: metrics.rowHeight,
           child: ListView.builder(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -359,7 +350,6 @@ class _HomePageState extends State<HomePage> {
             },
           ),
         ),
-      ],
     );
   }
 
@@ -367,11 +357,36 @@ class _HomePageState extends State<HomePage> {
   List<RadioStation> _stations = [];
   // Removed unused _genres, _loadingGenres, and _loadingStations
   final RadioBrowserService _radioService = RadioBrowserService();
+  String _profileName = 'Voxel';
+  String? _profileAvatarPath;
+  int _profileIconIndex = 0;
 
   @override
   void initState() {
     super.initState();
     _initGenresAndStations();
+    _loadUserProfile();
+    UserProfilePrefs.profileVersion.addListener(_loadUserProfile);
+  }
+
+  @override
+  void dispose() {
+    UserProfilePrefs.profileVersion.removeListener(_loadUserProfile);
+    super.dispose();
+  }
+
+  Future<void> _loadUserProfile() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(UserProfilePrefs.nameKey) ?? '';
+    final avatar = prefs.getString(UserProfilePrefs.avatarPathKey);
+    final iconIdx = prefs.getInt(UserProfilePrefs.iconIndexKey) ?? 0;
+    if (!mounted) return;
+    setState(() {
+      _profileName = name.isNotEmpty ? name : 'Voxel';
+      _profileAvatarPath = avatar;
+      _profileIconIndex =
+          iconIdx.clamp(0, UserProfilePrefs.avatarIcons.length - 1);
+    });
   }
 
   Future<void> _initGenresAndStations() async {
@@ -406,17 +421,107 @@ class _HomePageState extends State<HomePage> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           titleSpacing: 0,
-          toolbarHeight: 68,
+          toolbarHeight: 74,
           title: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 0, 0),
-            child: Text(
-              'Listen Now',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface,
-                fontSize: 28,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Row(
+              children: [
+                Tooltip(
+                  message: _profileName,
+                  child: Material(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    shape: const CircleBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: widget.onOpenProfileDrawer ?? _openProfileDrawer,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: (_profileAvatarPath != null &&
+                                _profileAvatarPath!.isNotEmpty)
+                            ? Image.file(
+                                File(_profileAvatarPath!),
+                                width: 44,
+                                height: 44,
+                                cacheWidth: 132,
+                                cacheHeight: 132,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Icon(
+                                  UserProfilePrefs
+                                      .avatarIcons[_profileIconIndex],
+                                  size: 22,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer,
+                                ),
+                              )
+                            : Icon(
+                                UserProfilePrefs
+                                    .avatarIcons[_profileIconIndex],
+                                size: 22,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onPrimaryContainer,
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ExpressiveButtonRow(
+                    height: 44,
+                    leftFlex: 1.35,
+                    rightFlex: 0.72,
+                    left: SquishyButtonParams(
+                      icon: const Icon(Icons.album_rounded, size: 18),
+                      label: const Text('Releases'),
+                      backgroundColor:
+                          Theme.of(context).colorScheme.surfaceContainerHigh,
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      onTap: () => pushMaterialPage(
+                          context, const LatestReleasesPage()),
+                    ),
+                    right: SquishyButtonParams(
+                      icon: const Icon(Icons.history_rounded, size: 19),
+                      backgroundColor:
+                          Theme.of(context).colorScheme.surfaceContainerHigh,
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      onTap: () =>
+                          pushMaterialPage(context, const RecentsPage()),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 108,
+                  height: 44,
+                  child: SquishyActionButton(
+                    height: 44,
+                    icon: const Icon(Icons.shuffle_rounded, size: 18),
+                    label: const Text('Shuffle'),
+                    backgroundColor: Theme.of(context).colorScheme.primary,
+                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                    onTap: () {
+                      final audioService = context.read<AudioPlayerService>();
+                      final offline = audioService.getPlaylistSongs('offline');
+                      if (offline.isNotEmpty) {
+                        audioService.playPlaylistShuffled('offline');
+                      } else {
+                        pushMaterialPage(
+                          context,
+                          const PlaylistPage(
+                            playlistId: 'liked',
+                            title: 'Liked Songs',
+                            icon: Icons.favorite,
+                            allowReorder: true,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -428,7 +533,6 @@ class _HomePageState extends State<HomePage> {
               _buildForYouRow(),
               _buildRadioStationRow(),
               _buildGenreRadioRow(),
-              _buildWrappedTrackerCard(),
               SizedBox(height: MediaQuery.of(context).padding.bottom + 16.0),
             ],
           ),
@@ -437,14 +541,96 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _buildSectionCard({
+    required String title,
+    Widget? trailing,
+    required Widget child,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
+          child: Row(
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: scheme.onSurface,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const Spacer(),
+              if (trailing != null) trailing,
+            ],
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+
+  Future<void> _openProfileDrawer() async {
+    final scheme = Theme.of(context).colorScheme;
+    final drawerWidth =
+        (MediaQuery.sizeOf(context).width * 0.80).clamp(260.0, 320.0);
+
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      barrierLabel: 'Profile menu',
+      barrierColor: Colors.transparent,
+      transitionDuration: Duration.zero,
+      pageBuilder: (dialogCtx, _, __) {
+        return _ProfileDrawerOverlay(
+          drawerWidth: drawerWidth,
+          scheme: scheme,
+          profileName: _profileName,
+          profileAvatarPath: _profileAvatarPath,
+          profileIconIndex: _profileIconIndex,
+          onOpenProfile: () async {
+            await Navigator.of(context).push(
+              PageRouteBuilder(
+                pageBuilder: (_, __, ___) =>
+                    const RepaintBoundary(child: ProfilePage()),
+                transitionDuration: const Duration(milliseconds: 250),
+                reverseTransitionDuration: const Duration(milliseconds: 200),
+                transitionsBuilder: (_, animation, __, child) {
+                  return SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(1.0, 0.0),
+                      end: Offset.zero,
+                    ).animate(CurvedAnimation(
+                      parent: animation,
+                      curve: Curves.easeOutCubic,
+                    )),
+                    child: child,
+                  );
+                },
+              ),
+            );
+            _loadUserProfile();
+          },
+          onOpenWrapped: () => pushMaterialPage(context, const WrappedPage()),
+          onOpenHistory: () => pushMaterialPage(context, const RecentsPage()),
+          onOpenReleases: () =>
+              pushMaterialPage(context, const LatestReleasesPage()),
+        );
+      },
+    );
+  }
+
   Widget _buildSection(String title) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
       child: Text(
         title,
         style: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w800,
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
           color: Theme.of(context).colorScheme.onSurface,
           letterSpacing: -0.3,
         ),
@@ -452,173 +638,181 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // --- For You Row (Liked Songs Playlist) ---
+  Widget _buildHeaderAction({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    bool isPrimary = false,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Tooltip(
+        message: tooltip,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: SquishyActionButton(
+            height: 44,
+            icon: Icon(icon, size: 21),
+            backgroundColor:
+                isPrimary ? scheme.primary : scheme.surfaceContainerHigh,
+            foregroundColor: isPrimary ? scheme.onPrimary : scheme.onSurface,
+            onTap: onTap,
+          ),
+        ),
+      ),
+    );
+  }
+
+  // --- For You Row (Wide Matte M3E Cards for Playlists, no duplicates) ---
   Widget _buildForYouRow() {
-    final metrics = _homeTileMetrics(context);
     final audioService = context.watch<AudioPlayerService>();
-    final likedFiles = audioService.getPlaylistSongs('liked').reversed.toList();
     final customPlaylists = audioService.customPlaylists;
     final scheme = Theme.of(context).colorScheme;
 
-    // Same blending helpers as Recently Played row
-    Color themedColor(Color raw) => Color.lerp(raw, scheme.surface, 0.70) ?? raw;
-    Color gradientEnd(Color base) {
-      final mixed = Color.lerp(base, scheme.primary, 0.15) ?? base;
-      return Color.lerp(mixed, Colors.black, 0.20) ?? base;
-    }
+    final items = <({
+      String title,
+      String subtitle,
+      IconData icon,
+      Color bg,
+      Color fg,
+      String? imagePath,
+      VoidCallback onTap,
+    })>[];
 
-    final items = <_RecentlyPlayedItem>[];
+    final containerPairs = [
+      (scheme.primaryContainer, scheme.onPrimaryContainer),
+      (scheme.tertiaryContainer, scheme.onTertiaryContainer),
+      (scheme.secondaryContainer, scheme.onSecondaryContainer),
+    ];
 
-    if (likedFiles.isNotEmpty) {
-      items.add(
-        _RecentlyPlayedItem(
-          title: 'Liked Songs',
-          subtitle: '${likedFiles.length} song${likedFiles.length == 1 ? '' : 's'}',
-          icon: Icons.favorite,
-          color: themedColor(scheme.primaryContainer),
-          onTap: () {
-            pushMaterialPage(
-              context,
-              PlaylistPage(
-                playlistId: 'liked',
-                title: 'Liked Songs',
-                icon: Icons.favorite,
-                allowReorder: true,
-              ),
-            );
-          },
-        ),
-      );
-    }
-
-    for (final playlist in customPlaylists) {
+    for (int i = 0; i < customPlaylists.length; i++) {
+      final playlist = customPlaylists[i];
       final songs = audioService.getPlaylistSongs(playlist.id);
       if (songs.isEmpty) continue;
+      final (bg, fg) = containerPairs[i % containerPairs.length];
 
-      final rawColor = playlist.artworkColor != null
-          ? Color(playlist.artworkColor!)
-          : scheme.tertiaryContainer;
-
-      items.add(
-        _RecentlyPlayedItem(
-          title: playlist.name,
-          subtitle: '${songs.length} song${songs.length == 1 ? '' : 's'}',
-          icon: Icons.queue_music,
-          color: themedColor(rawColor),
-          imagePath: playlist.artworkPath,
-          onTap: () {
-            pushMaterialPage(
-              context,
-              PlaylistPage(
-                playlistId: playlist.id,
-                title: playlist.name,
-                icon: Icons.queue_music,
-                allowReorder: true,
-              ),
-            );
-          },
+      items.add((
+        title: playlist.name,
+        subtitle: '${songs.length} song${songs.length == 1 ? '' : 's'}',
+        icon: Icons.queue_music_rounded,
+        bg: bg,
+        fg: fg,
+        imagePath: playlist.artworkPath,
+        onTap: () => pushMaterialPage(
+          context,
+          PlaylistPage(
+            playlistId: playlist.id,
+            title: playlist.name,
+            icon: Icons.queue_music,
+            allowReorder: true,
+          ),
         ),
-      );
+      ));
     }
 
     if (items.isEmpty) {
       return const SizedBox.shrink();
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSection('For You'),
-        SizedBox(
-          height: metrics.rowHeight,
-          child: ListView.builder(
+    return _buildSectionCard(
+      title: 'For You',
+      child: SizedBox(
+          height: 82,
+          child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             scrollDirection: Axis.horizontal,
             itemCount: items.length > 10 ? 10 : items.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
             itemBuilder: (context, index) {
               final item = items[index];
-              return GestureDetector(
-                onTap: item.onTap,
-                child: Container(
-                  width: metrics.tileWidth,
-                  margin: const EdgeInsets.only(right: 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      item.imagePath != null && item.imagePath!.isNotEmpty
-                          ? ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: Image.file(
-                                File(item.imagePath!),
-                                height: metrics.tileImageSize,
-                                width: metrics.tileImageSize,
-                                cacheWidth: 300,
-                                cacheHeight: 300,
-                                filterQuality: FilterQuality.low,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Container(
-                                  height: metrics.tileImageSize,
-                                  width: metrics.tileImageSize,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(12),
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: [item.color, gradientEnd(item.color)],
+              return SizedBox(
+                width: 224,
+                child: Material(
+                  color: item.bg,
+                  borderRadius: BorderRadius.circular(20),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: item.onTap,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      child: Row(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: item.imagePath != null &&
+                                    item.imagePath!.isNotEmpty
+                                ? Image.file(
+                                    File(item.imagePath!),
+                                    width: 54,
+                                    height: 54,
+                                    cacheWidth: 160,
+                                    cacheHeight: 160,
+                                    filterQuality: FilterQuality.low,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => Container(
+                                      width: 54,
+                                      height: 54,
+                                      color: item.fg.withValues(alpha: 0.14),
+                                      child: Icon(item.icon,
+                                          color: item.fg, size: 26),
                                     ),
+                                  )
+                                : Container(
+                                    width: 54,
+                                    height: 54,
+                                    color: item.fg.withValues(alpha: 0.14),
+                                    child: Icon(item.icon,
+                                        color: item.fg, size: 26),
                                   ),
-                                  child: Icon(item.icon,
-                                      color: Colors.white, size: 40),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: item.fg,
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.2,
+                                  ),
                                 ),
-                              ),
-                            )
-                          : Container(
-                              height: metrics.tileImageSize,
-                              width: metrics.tileImageSize,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [item.color, gradientEnd(item.color)],
+                                const SizedBox(height: 2),
+                                Text(
+                                  item.subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: item.fg.withValues(alpha: 0.8),
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
-                              ),
-                              child: Icon(item.icon,
-                                  color: Colors.white, size: 40),
+                              ],
                             ),
-                      const SizedBox(height: 12),
-                      Text(
-                        item.title,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 16,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        item.subtitle,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 14,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               );
             },
           ),
         ),
-      ],
     );
   }
 
-  // --- Recently Played Row ---
+  // --- Recently Played Row (Large Edge-to-Edge Music Cards) ---
   Widget _buildRecentlyPlayedRow() {
-    final metrics = _homeTileMetrics(context);
+    final metrics = _homeTileMetrics(context, scale: 1.18);
     final audioService = context.watch<AudioPlayerService>();
     // Exclude individual song tracks from Home Recently Played row (show playlists, radios, and artists)
     final items = audioService.recentlyPlayedItems
@@ -636,20 +830,17 @@ class _HomePageState extends State<HomePage> {
     final surface = scheme.surface;
     final primary = scheme.primary;
 
-    // Helper: blend raw color with theme surface (70%) so it feels native to dark/light theme
+    // Helper: keep tonal colors vivid & high-contrast instead of darkening into mud
     Color themedColor(Color raw) =>
-        Color.lerp(raw, surface, 0.70) ?? raw;
-    // Helper: gradient end — blend toward theme primary then darken slightly
+        Color.lerp(raw, primary, 0.20) ?? raw;
+    // Helper: gradient end — rich tonal shift
     Color gradientEnd(Color base) {
-      final mixed = Color.lerp(base, primary, 0.15) ?? base;
-      return Color.lerp(mixed, Colors.black, 0.20) ?? base;
+      return Color.lerp(base, tertiaryContainer, 0.45) ?? base;
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSection('Recently Played'),
-        SizedBox(
+    return _buildSectionCard(
+      title: 'Recently Played',
+      child: SizedBox(
           height: metrics.rowHeight,
           child: ListView.builder(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -722,11 +913,16 @@ class _HomePageState extends State<HomePage> {
                 }
               } else if (item.type == 'radio') {
                 fallbackIcon = Icons.radio_rounded;
-                fallbackBgColor = primaryContainer;
+                fallbackBgColor = scheme.surfaceContainerHigh;
               } else {
                 fallbackIcon = Icons.music_note_rounded;
                 fallbackBgColor = tertiaryContainer;
               }
+              final fallbackIconColor = fallbackBgColor == scheme.surfaceContainerHigh
+                  ? primary
+                  : (fallbackBgColor.computeLuminance() > 0.5
+                      ? Colors.black
+                      : Colors.white);
 
               // Artwork Widget builder
               final String effectiveArtwork = item.artwork.isNotEmpty
@@ -757,27 +953,17 @@ class _HomePageState extends State<HomePage> {
                           errorWidget: (_, __, ___) => Container(
                             height: metrics.tileImageSize,
                             width: metrics.tileImageSize,
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [fallbackBgColor, fallbackBgColor.withOpacity(0.5)],
-                              ),
-                            ),
-                            child: Icon(fallbackIcon, color: Colors.white, size: 40),
+                            color: fallbackBgColor,
+                            child: Icon(fallbackIcon,
+                                color: fallbackIconColor, size: 52),
                           ),
                         )
                       : Container(
                           height: metrics.tileImageSize,
                           width: metrics.tileImageSize,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [fallbackBgColor, gradientEnd(fallbackBgColor)],
-                            ),
-                          ),
-                          child: Icon(fallbackIcon, color: Colors.white, size: 40),
+                          color: fallbackBgColor,
+                          child: Icon(fallbackIcon,
+                              color: fallbackIconColor, size: 52),
                         );
                 } else {
                   final artFile = File(effectiveArtwork);
@@ -794,14 +980,9 @@ class _HomePageState extends State<HomePage> {
                       errorBuilder: (_, __, ___) => Container(
                         height: metrics.tileImageSize,
                         width: metrics.tileImageSize,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [fallbackBgColor, gradientEnd(fallbackBgColor)],
-                          ),
-                        ),
-                        child: Icon(fallbackIcon, color: Colors.white, size: 40),
+                        color: fallbackBgColor,
+                        child: Icon(fallbackIcon,
+                            color: fallbackIconColor, size: 52),
                       ),
                     );
                 }
@@ -809,14 +990,9 @@ class _HomePageState extends State<HomePage> {
                 artworkWidget = Container(
                   height: metrics.tileImageSize,
                   width: metrics.tileImageSize,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [fallbackBgColor, gradientEnd(fallbackBgColor)],
-                    ),
-                  ),
-                  child: Icon(fallbackIcon, color: Colors.white, size: 40),
+                  color: fallbackBgColor,
+                  child: Icon(fallbackIcon,
+                      color: fallbackIconColor, size: 52),
                 );
               }
 
@@ -832,30 +1008,34 @@ class _HomePageState extends State<HomePage> {
                         borderRadius: BorderRadius.circular(
                           (item.type == 'artist' || item.id.startsWith('artist-'))
                               ? metrics.tileImageSize / 2
-                              : (item.type == 'radio' ? 32.0 : 12.0),
+                              : (item.type == 'radio' ? 26.0 : 18.0),
                         ),
                         child: artworkWidget,
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 10),
                       Text(
                         item.id == 'offline' ? 'Offline' : item.title,
                         style: const TextStyle(
                           fontWeight: FontWeight.w600,
-                          fontSize: 16,
+                          fontSize: 15,
+                          height: 1.2,
                         ),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        item.subtitle,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 14,
+                      if (item.subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          item.subtitle,
+                          style: TextStyle(
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                            fontSize: 13,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -863,8 +1043,6 @@ class _HomePageState extends State<HomePage> {
             },
           ),
         ),
-        const SizedBox(height: 16),
-      ],
     );
   }  // --- Rewind Listening History Tracker Card ---
   Widget _buildWrappedTrackerCard() {
@@ -1088,5 +1266,280 @@ bool _isGenreMatch(String stationGenre, String targetGenre) {
           stationGenre.contains('basketball');
     default:
       return false;
+  }
+}
+
+class _ProfileDrawerOverlay extends StatefulWidget {
+  final double drawerWidth;
+  final ColorScheme scheme;
+  final String profileName;
+  final String? profileAvatarPath;
+  final int profileIconIndex;
+  final Future<void> Function() onOpenProfile;
+  final VoidCallback onOpenWrapped;
+  final VoidCallback onOpenHistory;
+  final VoidCallback onOpenReleases;
+
+  const _ProfileDrawerOverlay({
+    required this.drawerWidth,
+    required this.scheme,
+    required this.profileName,
+    required this.profileAvatarPath,
+    required this.profileIconIndex,
+    required this.onOpenProfile,
+    required this.onOpenWrapped,
+    required this.onOpenHistory,
+    required this.onOpenReleases,
+  });
+
+  @override
+  State<_ProfileDrawerOverlay> createState() => _ProfileDrawerOverlayState();
+}
+
+class _ProfileDrawerOverlayState extends State<_ProfileDrawerOverlay>
+    with SingleTickerProviderStateMixin {
+  // M3E expressive spatial spring
+  static const SpringDescription _m3eSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 380.0,
+    damping: 32.0,
+  );
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    value: 0.0,
+    lowerBound: 0.0,
+    upperBound: 1.0,
+  );
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _animateTo(1.0);
+  }
+
+  void _animateTo(double target, {double velocity = 0.0, bool popOnDone = false}) {
+    final sim = SpringSimulation(
+      _m3eSpring,
+      _controller.value,
+      target,
+      velocity,
+    );
+    _controller.animateWith(sim).whenComplete(() {
+      if (popOnDone && mounted) {
+        Navigator.of(context).pop();
+      }
+    });
+  }
+
+  Future<void> _close({double velocity = 0.0}) async {
+    if (_closing) return;
+    _closing = true;
+    _animateTo(0.0, velocity: velocity, popOnDone: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Widget _menuItem({
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+  }) {
+    final scheme = widget.scheme;
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).pop();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Icon(icon, color: scheme.onSurfaceVariant, size: 22),
+              const SizedBox(width: 14),
+              Text(
+                title,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = widget.scheme;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragUpdate: (details) {
+        if (_closing) return;
+        final deltaFraction = details.delta.dx / widget.drawerWidth;
+        _controller.value = (_controller.value + deltaFraction).clamp(0.0, 1.0);
+      },
+      onHorizontalDragEnd: (details) {
+        if (_closing) return;
+        final vx = details.velocity.pixelsPerSecond.dx / widget.drawerWidth;
+        if (vx < -1.2 || _controller.value < 0.65) {
+          _close(velocity: vx);
+        } else {
+          _animateTo(1.0, velocity: vx);
+        }
+      },
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final progress = _controller.value.clamp(0.0, 1.0);
+          return Stack(
+            children: [
+              GestureDetector(
+                onTap: _close,
+                child: Container(
+                  color: Colors.black.withValues(alpha: 0.55 * progress),
+                ),
+              ),
+              Transform.translate(
+                offset: Offset((progress - 1.0) * widget.drawerWidth, 0),
+                child: child,
+              ),
+            ],
+          );
+        },
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Material(
+            color: scheme.surface,
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(24),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              width: widget.drawerWidth,
+              height: double.infinity,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Material(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(20),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () {
+                            Navigator.of(context).pop();
+                            widget.onOpenProfile();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: scheme.primaryContainer,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: (widget.profileAvatarPath != null &&
+                                          widget.profileAvatarPath!.isNotEmpty)
+                                      ? Image.file(
+                                          File(widget.profileAvatarPath!),
+                                          width: 48,
+                                          height: 48,
+                                          cacheWidth: 144,
+                                          cacheHeight: 144,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Icon(
+                                            UserProfilePrefs.avatarIcons[
+                                                widget.profileIconIndex],
+                                            size: 24,
+                                            color: scheme.onPrimaryContainer,
+                                          ),
+                                        )
+                                      : Icon(
+                                          UserProfilePrefs.avatarIcons[
+                                              widget.profileIconIndex],
+                                          size: 24,
+                                          color: scheme.onPrimaryContainer,
+                                        ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        widget.profileName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: scheme.onSurface,
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Customize profile',
+                                        style: TextStyle(
+                                          color: scheme.onSurfaceVariant,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _menuItem(
+                        icon: Icons.insights_rounded,
+                        title: 'Rewind',
+                        onTap: widget.onOpenWrapped,
+                      ),
+                      _menuItem(
+                        icon: Icons.history_rounded,
+                        title: 'History',
+                        onTap: widget.onOpenHistory,
+                      ),
+                      _menuItem(
+                        icon: Icons.album_rounded,
+                        title: 'Latest releases',
+                        onTap: widget.onOpenReleases,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

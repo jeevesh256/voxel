@@ -50,7 +50,7 @@ class _ArtistCandidateScore {
 
 class ITunesService {
   static const String _baseUrl = 'https://itunes.apple.com/search';
-  static const String _artistDiskCacheKey = 'itunes_artist_disk_cache_v3';
+  static const String _artistDiskCacheKey = 'itunes_artist_disk_cache_v4';
   static const String _albumsDiskCacheKey = 'itunes_albums_disk_cache_v3';
 
   // In-memory session caches backed by persistent disk cache
@@ -355,11 +355,6 @@ class ITunesService {
 
     if (exactCandidates.length == 1) {
       final only = exactCandidates.first;
-      if (inferredGenres.isNotEmpty &&
-          only.primaryGenre.isNotEmpty &&
-          !_genresCompatible(inferredGenres, only.primaryGenre)) {
-        return null;
-      }
       _artistSessionCache[cacheKey] = only;
       _schedulePersistDiskCache();
       return only;
@@ -431,6 +426,9 @@ class ITunesService {
         }
       }
 
+      // Prefer candidates with an actual discography over empty/stub entries.
+      score += albums.length.clamp(0, 10) * 2;
+
       return (candidate, score);
     }));
 
@@ -443,9 +441,7 @@ class ITunesService {
       }
     }
 
-    // Only return a verified homonym when multiple exact-name artists exist;
-    // prevents showing wrong genre/albums (e.g. R&B Soleil for EDM soleil).
-    if (bestScore < 20) return null;
+    if (bestArtist == null) return null;
     _artistSessionCache[cacheKey] = bestArtist;
     _schedulePersistDiskCache();
     return bestArtist;
@@ -1113,4 +1109,64 @@ class ITunesService {
       return [];
     }
   }
+
+  Future<List<ITunesRelease>> getArtistLatestReleases({
+    required int artistId,
+    int limit = 5,
+  }) async {
+    if (artistId == 0 || await NetworkPolicy.isOfflineModeEnabled()) return [];
+    final uri = Uri.parse('https://itunes.apple.com/lookup').replace(
+      queryParameters: {
+        'id': '$artistId',
+        'entity': 'album',
+        'limit': '$limit',
+        'sort': 'recent',
+      },
+    );
+    try {
+      final resp = await http.get(uri).timeout(const Duration(seconds: 4));
+      if (resp.statusCode != 200) return [];
+      final decoded = json.decode(resp.body) as Map<String, dynamic>;
+      final results = decoded['results'] as List<dynamic>? ?? [];
+      return results
+          .skip(1)
+          .map((raw) {
+            final item = raw as Map<String, dynamic>;
+            final dateStr = item['releaseDate'] as String? ?? '';
+            final releaseDate = DateTime.tryParse(dateStr);
+            final artwork = (item['artworkUrl100'] as String? ?? '')
+                .replaceAll('100x100bb', '400x400bb');
+            return ITunesRelease(
+              artistName: item['artistName'] as String? ?? '',
+              collectionName: item['collectionName'] as String? ?? '',
+              artworkUrl: artwork,
+              trackCount: item['trackCount'] as int? ?? 1,
+              releaseDate: releaseDate,
+              artistId: item['artistId'] as int? ?? artistId,
+            );
+          })
+          .where((r) => r.collectionName.isNotEmpty && r.artworkUrl.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+}
+
+class ITunesRelease {
+  final String artistName;
+  final String collectionName;
+  final String artworkUrl;
+  final int trackCount;
+  final DateTime? releaseDate;
+  final int artistId;
+
+  const ITunesRelease({
+    required this.artistName,
+    required this.collectionName,
+    required this.artworkUrl,
+    required this.trackCount,
+    required this.releaseDate,
+    required this.artistId,
+  });
 }

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
 import '../models/song.dart';
+import '../utils/artist_utils.dart';
 import 'itunes_service.dart';
 
 class MetadataResult {
@@ -74,20 +75,43 @@ class MetadataService {
     );
   }
 
-  /// Enrich metadata using iTunes API
+  String _stripFeatAndBrackets(String input) {
+    return input
+        .replaceAll(RegExp(r'\s*[\(\[](?:feat\.?|ft\.?)\s+[^\)\]]*[\)\]]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*\[[^\]]*\]'), '')
+        .trim();
+  }
+
+  String _norm(String input) {
+    return input
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Enrich metadata using iTunes API, scoring candidates accurately across
+  /// primary and featured artists instead of blindly picking tracks.first.
   Future<MetadataResult?> enrichMetadata({
     required String title,
     String? artist,
-    int limit = 5,
+    int limit = 10,
   }) async {
     try {
-      final query = [artist, title]
-          .whereType<String>()
+      final cleanTitle = Song.cleanTitle(title);
+      final baseTitle = _stripFeatAndBrackets(cleanTitle);
+      final artistTokens = artist != null && artist.trim().isNotEmpty
+          ? ArtistUtils.splitArtists(artist)
+          : <String>[];
+      final primaryArtist =
+          artistTokens.isNotEmpty ? artistTokens.first : (artist ?? '').trim();
+
+      final query = [primaryArtist, baseTitle.isNotEmpty ? baseTitle : cleanTitle]
           .where((e) => e.trim().isNotEmpty)
           .join(' ')
           .trim();
       final tracks = await _iTunesService.searchTracks(
-        term: query.isNotEmpty ? query : title,
+        term: query.isNotEmpty ? query : cleanTitle,
         limit: limit,
       );
 
@@ -95,7 +119,50 @@ class MetadataService {
         return null;
       }
 
-      final bestMatch = tracks.first;
+      final targetTitleFull = _norm(cleanTitle);
+      final targetTitleBase = _norm(baseTitle);
+      final targetArtists = artistTokens.map(_norm).where((s) => s.isNotEmpty).toList();
+
+      ITunesTrack bestMatch = tracks.first;
+      int bestScore = -1;
+
+      for (final track in tracks) {
+        int score = 0;
+        final tFull = _norm(track.trackName);
+        final tBase = _norm(_stripFeatAndBrackets(track.trackName));
+        if (tFull == targetTitleFull || tBase == targetTitleBase) {
+          score += 30;
+        } else if (targetTitleBase.length >= 3 &&
+            (tBase.contains(targetTitleBase) || targetTitleBase.contains(tBase))) {
+          score += 15;
+        }
+
+        if (targetArtists.isNotEmpty) {
+          final trackArtists = ArtistUtils.splitArtists(track.artistName)
+              .map(_norm)
+              .where((s) => s.isNotEmpty)
+              .toList();
+          final trackFullNorm = _norm(track.artistName);
+          int matchedArtists = 0;
+          for (final ta in targetArtists) {
+            if (trackArtists.any((a) => a == ta || a.contains(ta) || ta.contains(a)) ||
+                trackFullNorm.contains(ta)) {
+              matchedArtists++;
+            }
+          }
+          score += matchedArtists * 20;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestMatch = track;
+        }
+      }
+
+      if (bestScore < 15) {
+        return null;
+      }
+
       String? albumArtPath;
 
       if (bestMatch.artworkUrl.isNotEmpty) {
@@ -120,20 +187,21 @@ class MetadataService {
     }
   }
 
-  /// Update metadata for a song: parse filename, then use iTunes enrichment
+  /// Update metadata for a song: use existing tags or filename, then enrich from iTunes
   Future<Song> updateSongMetadata(Song song) async {
     print('Starting metadata update for: ${song.filePath}');
 
-    // Step 1: Extract basic info from filename
     final fileMetadata = extractFilenameMetadata(song.filePath);
-    print(
-        'Extracted from filename: title="${fileMetadata.title}", artist="${fileMetadata.artist}"');
+    final effectiveTitle =
+        song.title.trim().isNotEmpty ? song.title.trim() : fileMetadata.title;
+    final effectiveArtist = (song.artist.trim().isNotEmpty &&
+            song.artist.trim().toLowerCase() != 'unknown artist')
+        ? song.artist.trim()
+        : fileMetadata.artist;
 
-    // Step 2: Query iTunes API for accurate metadata
     final apiMetadata = await enrichMetadata(
-      title: fileMetadata.title,
-      artist:
-          fileMetadata.artist != 'Unknown Artist' ? fileMetadata.artist : null,
+      title: effectiveTitle,
+      artist: effectiveArtist != 'Unknown Artist' ? effectiveArtist : null,
     );
 
     if (apiMetadata != null) {

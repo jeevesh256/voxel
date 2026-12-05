@@ -508,9 +508,19 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       
       _playlists['offline'] = files;
       notifyListeners();
+      _hydrateFilesInBackground(files);
     } catch (e) {
       debugPrint('Error loading offline files: $e');
     }
+  }
+
+  Future<void> _hydrateFilesInBackground(List<File> files) async {
+    try {
+      final count = await _metadataCache.hydrateMissingFromFiles(files);
+      if (count > 0) {
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadLikedTracks() async {
@@ -773,6 +783,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     });
     
     _playlists['offline'] = sortedFiles;
+    _hydrateFilesInBackground(sortedFiles);
     
     // If currently playing offline, update the queue
     if (_currentPlaylistId == 'offline') {
@@ -894,20 +905,38 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   }
 
   Future<void> playPlaylist(String playlistId) async {
+    final songs = _playlists[playlistId];
+    if (songs == null || songs.isEmpty) return;
+    await _playPlaylistFiles(playlistId, songs, shuffled: false);
+  }
+
+  /// Shuffles all tracks in [playlistId] before starting playback so the first
+  /// song and full queue are genuinely randomized.
+  Future<void> playPlaylistShuffled(String playlistId) async {
+    final songs = _playlists[playlistId];
+    if (songs == null || songs.isEmpty) return;
+    final shuffledSongs = List<File>.from(songs)..shuffle();
+    await _playPlaylistFiles(playlistId, shuffledSongs, shuffled: true);
+  }
+
+  Future<void> _playPlaylistFiles(
+    String playlistId,
+    List<File> songs, {
+    required bool shuffled,
+  }) async {
     // Clear radio station when playing a playlist
     _currentRadioStation = null;
     _currentArtistName = null;
     _currentPlaylistId = playlistId;
-    final songs = _playlists[playlistId];
-    if (songs == null || songs.isEmpty) return;
+    _isCustomShuffling = shuffled;
 
     try {
-      final songsList = songs.map((file) => _metadataCache.createSongFromFile(file)).toList();
+      final songsList =
+          songs.map((file) => _metadataCache.createSongFromFile(file)).toList();
       _playlistHandler.updateQueue(songsList, playlistContext: playlistId);
 
       _playlist = ConcatenatingAudioSource(
         children: songsList.map((song) {
-          final isRemote = song.filePath.startsWith('http://') || song.filePath.startsWith('https://');
           return _buildAudioSource(
             song.filePath,
             MediaItem(
@@ -916,7 +945,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
               artist: song.artist,
               album: playlistId,
               artUri: song.albumArt.isNotEmpty
-                  ? (song.albumArt.startsWith('http') ? Uri.parse(song.albumArt) : Uri.file(song.albumArt))
+                  ? (song.albumArt.startsWith('http')
+                      ? Uri.parse(song.albumArt)
+                      : Uri.file(song.albumArt))
                   : null,
               duration: song.duration,
             ),
@@ -924,9 +955,11 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         }).toList(),
       );
 
-      // Ensure shuffle is disabled when playing playlist in order
+      // Native shuffle stays off; queue order is already set.
       await _player.setShuffleModeEnabled(false);
-      await _player.setAudioSource(_playlist, initialIndex: 0, initialPosition: Duration.zero);
+      notifyListeners();
+      await _player.setAudioSource(_playlist,
+          initialIndex: 0, initialPosition: Duration.zero);
       await _player.play();
       addRecentlyPlayedPlaylist(playlistId);
     } catch (e) {

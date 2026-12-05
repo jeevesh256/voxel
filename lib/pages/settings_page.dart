@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../models/settings_model.dart';
 import '../services/audio_service.dart';
 import '../widgets/voxel_toast.dart';
+import '../services/audio_tag_writer.dart';
 import '../services/services.dart';
 import 'music_sources_page.dart';
 
@@ -314,28 +315,38 @@ class SettingsPage extends StatelessWidget {
                   );
                   if (!confirm) return;
 
-                  final bottomPad = MediaQuery.of(context).padding.bottom + 8.0;
-                  VoxelToast.show(
-                    context,
-                    'Updating all song metadata... (this may take a while)',
-                  );
                   final audioService = context.read<AudioPlayerService>();
                   final metadataService = MetadataService();
                   final cache = SongMetadataCache();
                   await cache.initialize();
                   final files = audioService.getPlaylistSongs('offline');
+                  final allowFileWrite =
+                      await AudioTagWriter.requestWritePermission(
+                    files.map((f) => f.path).toList(),
+                  );
+                  if (!context.mounted) return;
+                  VoxelToast.show(
+                    context,
+                    'Updating all song metadata... (this may take a while)',
+                  );
                   int updated = 0;
+                  int filesWritten = 0;
                   for (final file in files) {
                     final oldSong = cache.createSongFromFile(file);
                     final newSong =
                         await metadataService.updateSongMetadata(oldSong);
-                    await cache.saveMetadata(newSong);
+                    final wrote = await cache.saveMetadata(
+                      newSong,
+                      writeToFile: allowFileWrite,
+                    );
+                    if (wrote) filesWritten++;
                     updated++;
                   }
+                  cache.notifyArtworkUpdated();
                   if (!context.mounted) return;
                   VoxelToast.show(
                     context,
-                    'Updated metadata for $updated songs',
+                    'Updated metadata for $updated songs ($filesWritten files)',
                   );
                 },
               ),

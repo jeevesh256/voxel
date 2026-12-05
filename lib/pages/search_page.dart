@@ -17,6 +17,7 @@ import 'dart:io';
 import 'dart:async';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:http/http.dart' as http;
 import '../widgets/voxel_toast.dart';
 import '../widgets/song_menu_sheet.dart';
 import '../widgets/bouncy_tab_bar.dart';
@@ -163,18 +164,103 @@ class SearchPageState extends State<SearchPage>
     });
     _metadataCache.initialize();
     _loadAppDocumentsPath();
+    _metadataCache.artworkVersion.addListener(_onArtworkUpdated);
     _searchFocus.addListener(_onFocusChanged);
     _loadRecentSearches();
   }
 
+  Set<String> _existingArtistImages = const {};
+  final Map<String, String?> _onlineArtistPortraitUrls = {};
+  final Set<String> _fetchingArtistPortraits = {};
+
+  Future<void> _ensureOnlineArtistPortrait(ITunesArtist artist) async {
+    final name = artist.artistName.trim();
+    if (name.isEmpty) return;
+    final key = name.toLowerCase();
+    if (_onlineArtistPortraitUrls.containsKey(key) ||
+        _fetchingArtistPortraits.contains(key)) {
+      return;
+    }
+    _fetchingArtistPortraits.add(key);
+    try {
+      final url = await _itunesService.fetchArtistPortraitUrl(
+        artistName: name,
+        artistLinkUrl: artist.artistLinkUrl,
+      );
+      if (url == null || url.isEmpty) {
+        _onlineArtistPortraitUrls[key] = null;
+        return;
+      }
+      _onlineArtistPortraitUrls[key] = url;
+      if (mounted) {
+        setState(() {});
+      }
+      final appPath = _appDocumentsPath;
+      if (appPath != null && appPath.isNotEmpty) {
+        final safeName = name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+        final fileName = 'artist_img_$safeName.jpg';
+        final filePath = '$appPath/$fileName';
+        if (!_existingArtistImages.contains(fileName)) {
+          final resp = await http.get(Uri.parse(url));
+          if (resp.statusCode >= 200 &&
+              resp.statusCode < 300 &&
+              resp.bodyBytes.isNotEmpty) {
+            await File(filePath).writeAsBytes(resp.bodyBytes);
+            if (mounted) {
+              setState(() {
+                _existingArtistImages = {..._existingArtistImages, fileName};
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {
+      _onlineArtistPortraitUrls.putIfAbsent(key, () => null);
+    } finally {
+      _fetchingArtistPortraits.remove(key);
+    }
+  }
+
+  void _onArtworkUpdated() {
+    _refreshExistingArtistImages();
+  }
+
+  Future<void> _refreshExistingArtistImages() async {
+    final appPath = _appDocumentsPath;
+    if (appPath == null || appPath.isEmpty) return;
+    final existing = <String>{};
+    try {
+      await for (final entity in Directory(appPath).list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (name.startsWith('artist_img_') && name.endsWith('.jpg')) {
+          existing.add(name);
+        }
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _existingArtistImages = existing);
+    }
+  }
+
   Future<void> _loadAppDocumentsPath() async {
     final directory = await getApplicationDocumentsDirectory();
+    final existing = <String>{};
+    try {
+      await for (final entity in directory.list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (name.startsWith('artist_img_') && name.endsWith('.jpg')) {
+          existing.add(name);
+        }
+      }
+    } catch (_) {}
     if (!mounted) {
       _appDocumentsPath = directory.path;
+      _existingArtistImages = existing;
       return;
     }
     setState(() {
       _appDocumentsPath = directory.path;
+      _existingArtistImages = existing;
     });
   }
 
@@ -262,6 +348,7 @@ class SearchPageState extends State<SearchPage>
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _metadataCache.artworkVersion.removeListener(_onArtworkUpdated);
     _tabController.dispose();
     _searchFocus.removeListener(_onFocusChanged);
     _searchController.dispose();
@@ -522,7 +609,9 @@ class SearchPageState extends State<SearchPage>
     final appPath = _appDocumentsPath;
     if (appPath == null || appPath.isEmpty) return null;
     final safeName = artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-    return '$appPath/artist_img_$safeName.jpg';
+    final fileName = 'artist_img_$safeName.jpg';
+    if (!_existingArtistImages.contains(fileName)) return null;
+    return '$appPath/$fileName';
   }
 
   List<ITunesTrack> _mergedOnlineTracks() {
@@ -602,6 +691,8 @@ class SearchPageState extends State<SearchPage>
         }
       }
     }
+    artwork ??= _cachedArtistImagePath(artist.artistName) ??
+        _onlineArtistPortraitUrls[artist.artistName.toLowerCase()];
     _saveRecentSearch(
       title: artist.artistName,
       subtitle: artist.primaryGenre.isNotEmpty ? artist.primaryGenre : 'Artist',
@@ -615,6 +706,7 @@ class SearchPageState extends State<SearchPage>
           artistName: artist.artistName,
           songs: artistFiles,
           artistArtwork: artwork,
+          initialArtistInfo: artist.artistId != 0 ? artist : null,
         ));
   }
 
@@ -642,7 +734,7 @@ class SearchPageState extends State<SearchPage>
         title: (_searchFocus.hasFocus || _query.isNotEmpty)
             ? null
             : const Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 0, 8),
+                padding: EdgeInsets.fromLTRB(16, 0, 0, 8),
                 child: Text(
                   'Search',
                   style: TextStyle(
@@ -1029,19 +1121,20 @@ class SearchPageState extends State<SearchPage>
       } else {
         final cleanPath =
             artPath.startsWith('file://') ? Uri.parse(artPath).path : artPath;
-        if (File(cleanPath).existsSync()) {
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(radius),
-            child: Image.file(
-              File(cleanPath),
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) =>
-                  _fallbackArtworkIcon(item, scheme, size, radius, isPlaying),
-            ),
-          );
-        }
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: Image.file(
+            File(cleanPath),
+            width: size,
+            height: size,
+            cacheWidth: 168,
+            cacheHeight: 168,
+            filterQuality: FilterQuality.low,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) =>
+                _fallbackArtworkIcon(item, scheme, size, radius, isPlaying),
+          ),
+        );
       }
     }
 
@@ -1133,11 +1226,11 @@ class SearchPageState extends State<SearchPage>
           if (_query.isEmpty && !_searchFocus.hasFocus) ...[
             const SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(20, 16, 20, 12),
+                padding: EdgeInsets.fromLTRB(16, 14, 16, 10),
                 child: Text(
                   'Browse',
                   style: TextStyle(
-                    fontSize: 18,
+                    fontSize: 20,
                     fontWeight: FontWeight.w700,
                     color: Colors.white,
                     letterSpacing: -0.3,
@@ -1152,7 +1245,7 @@ class SearchPageState extends State<SearchPage>
                   crossAxisCount: 2,
                   mainAxisSpacing: 10,
                   crossAxisSpacing: 10,
-                  childAspectRatio: 1.65,
+                  childAspectRatio: 1.95,
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => _buildCategoryCard(index),
@@ -1507,6 +1600,14 @@ class SearchPageState extends State<SearchPage>
     final initial =
         artist.artistName.isNotEmpty ? artist.artistName[0].toUpperCase() : '?';
     final cachedArtistImagePath = _cachedArtistImagePath(artist.artistName);
+    final onlinePortraitUrl = cachedArtistImagePath == null
+        ? _onlineArtistPortraitUrls[artist.artistName.toLowerCase()]
+        : null;
+    if (cachedArtistImagePath == null &&
+        !_onlineArtistPortraitUrls
+            .containsKey(artist.artistName.toLowerCase())) {
+      _ensureOnlineArtistPortrait(artist);
+    }
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1521,15 +1622,29 @@ class SearchPageState extends State<SearchPage>
                 width: 56,
                 height: 56,
                 child: ClipOval(
-                  child: cachedArtistImagePath != null &&
-                          File(cachedArtistImagePath).existsSync()
+                  child: cachedArtistImagePath != null
                       ? Image.file(
                           File(cachedArtistImagePath),
+                          cacheWidth: 168,
+                          cacheHeight: 168,
+                          filterQuality: FilterQuality.low,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) =>
                               _initialsAvatar(initial, avatarColor),
                         )
-                      : _initialsAvatar(initial, avatarColor),
+                      : (onlinePortraitUrl != null &&
+                              onlinePortraitUrl.isNotEmpty)
+                          ? CachedNetworkImage(
+                              imageUrl: onlinePortraitUrl,
+                              memCacheWidth: 168,
+                              memCacheHeight: 168,
+                              fit: BoxFit.cover,
+                              placeholder: (_, __) =>
+                                  _initialsAvatar(initial, avatarColor),
+                              errorWidget: (_, __, ___) =>
+                                  _initialsAvatar(initial, avatarColor),
+                            )
+                          : _initialsAvatar(initial, avatarColor),
                 ),
               ),
               const SizedBox(width: 14),
@@ -1593,10 +1708,7 @@ class SearchPageState extends State<SearchPage>
             ArtistPage(
               artistName: artist.artistName,
               songs: artist.files,
-              artistArtwork: cachedArtistImagePath != null &&
-                      File(cachedArtistImagePath).existsSync()
-                  ? cachedArtistImagePath
-                  : null,
+              artistArtwork: cachedArtistImagePath,
             ),
           );
         },
@@ -1610,11 +1722,12 @@ class SearchPageState extends State<SearchPage>
                 width: 56,
                 height: 56,
                 child: ClipOval(
-                  child: _cachedArtistImagePath(artist.artistName) != null &&
-                          File(_cachedArtistImagePath(artist.artistName)!)
-                              .existsSync()
+                  child: _cachedArtistImagePath(artist.artistName) != null
                       ? Image.file(
                           File(_cachedArtistImagePath(artist.artistName)!),
+                          cacheWidth: 168,
+                          cacheHeight: 168,
+                          filterQuality: FilterQuality.low,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) =>
                               _initialsAvatar(initial, avatarColor),
@@ -1866,10 +1979,11 @@ class SearchPageState extends State<SearchPage>
     required Widget fallback,
   }) {
     if (artworkPath.isEmpty) return fallback;
-    final file = File(artworkPath);
-    if (!file.existsSync()) return fallback;
     return Image.file(
-      file,
+      File(artworkPath),
+      cacheWidth: 168,
+      cacheHeight: 168,
+      filterQuality: FilterQuality.low,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
     );

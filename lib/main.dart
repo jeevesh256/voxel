@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
@@ -21,7 +23,12 @@ import 'pages/settings_page.dart';
 import 'pages/playlist_page.dart';
 import 'pages/artist_page.dart';
 import 'pages/all_stations_page.dart';
+import 'pages/profile_page.dart';
+import 'pages/wrapped_page.dart';
+import 'pages/recents_page.dart';
+import 'pages/latest_releases_page.dart';
 import 'widgets/persistent_overlay.dart';
+import 'widgets/squishy_action_button.dart';
 import 'widgets/voxel_toast.dart';
 import 'widgets/player_theme_wrapper.dart';
 import 'utils/m3e_scroll_behavior.dart';
@@ -351,13 +358,29 @@ class MusicApp extends StatefulWidget {
   State<MusicApp> createState() => _MusicAppState();
 }
 
-class _MusicAppState extends State<MusicApp> with WidgetsBindingObserver {
+class _MusicAppState extends State<MusicApp>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static const _backChannel = MethodChannel('com.example.voxel/back_navigation');
+  static const SpringDescription _drawerSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 380.0,
+    damping: 32.0,
+  );
   late int _selectedIndex;
   final _searchKey = GlobalKey<SearchPageState>();
   final _libraryKey = GlobalKey<LibraryPageState>();
   final _overlayKey = GlobalKey<PersistentOverlayState>();
   late final List<Widget> _pages;
+  late final AnimationController _drawerCtrl = AnimationController(
+    vsync: this,
+    value: 0.0,
+    lowerBound: 0.0,
+    upperBound: 1.0,
+  );
+  String _profileName = 'Voxel';
+  String? _profileAvatarPath;
+  int _profileIconIndex = 0;
+  String _profileVibe = '';
   bool _stackRefreshScheduled = false;
   DateTime? _lastBackTime;
   StreamSubscription<String>? _radioErrorSub;
@@ -400,11 +423,71 @@ class _MusicAppState extends State<MusicApp> with WidgetsBindingObserver {
       (_) => _OverlayNavigatorObserver(onStackChanged: _onNavigatorStackChanged),
     );
     _pages = [
-      const HomePage(),
+      HomePage(onOpenProfileDrawer: _openDrawer),
       SearchPage(key: _searchKey),
       LibraryPage(key: _libraryKey),
       SettingsPage(),
     ];
+    _loadUserProfile();
+    UserProfilePrefs.profileVersion.addListener(_loadUserProfile);
+  }
+
+  Future<void> _loadUserProfile() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(UserProfilePrefs.nameKey) ?? '';
+    final avatar = prefs.getString(UserProfilePrefs.avatarPathKey);
+    final iconIdx = prefs.getInt(UserProfilePrefs.iconIndexKey) ?? 0;
+    final vibe = prefs.getString(UserProfilePrefs.vibeKey) ?? '';
+    if (!mounted) return;
+    setState(() {
+      _profileName = name.isNotEmpty ? name : 'Voxel';
+      _profileAvatarPath = avatar;
+      _profileIconIndex =
+          iconIdx.clamp(0, UserProfilePrefs.avatarIcons.length - 1);
+      _profileVibe = vibe;
+    });
+  }
+
+  void _animateDrawerTo(double target, {double velocity = 0.0}) {
+    final sim = SpringSimulation(
+      _drawerSpring,
+      _drawerCtrl.value,
+      target,
+      velocity,
+    );
+    _drawerCtrl.animateWith(sim);
+  }
+
+  void _openDrawer() => _animateDrawerTo(1.0);
+
+  void _closeDrawer({double velocity = 0.0}) =>
+      _animateDrawerTo(0.0, velocity: velocity);
+
+  void _pushOnHome(Widget page) {
+    _drawerCtrl.stop();
+    _drawerCtrl.value = 0.0;
+    final nav = _navigatorKeys[_selectedIndex].currentState;
+    if (nav != null) {
+      nav.push(
+        PageRouteBuilder(
+          pageBuilder: (_, __, ___) => RepaintBoundary(child: page),
+          transitionDuration: const Duration(milliseconds: 250),
+          reverseTransitionDuration: const Duration(milliseconds: 200),
+          transitionsBuilder: (_, animation, __, child) {
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(1.0, 0.0),
+                end: Offset.zero,
+              ).animate(CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              )),
+              child: child,
+            );
+          },
+        ),
+      );
+    }
   }
 
   @override
@@ -438,12 +521,19 @@ class _MusicAppState extends State<MusicApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    UserProfilePrefs.profileVersion.removeListener(_loadUserProfile);
+    _drawerCtrl.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _radioErrorSub?.cancel();
     super.dispose();
   }
 
   void _handleBackGestureSync() {
+    // 0. Close profile drawer if open
+    if (_drawerCtrl.value > 0.05) {
+      _closeDrawer();
+      return;
+    }
     // 1. Close miniplayer if expanded
     if (_overlayKey.currentState?.handleBack() ?? false) return;
 
@@ -517,7 +607,11 @@ class _MusicAppState extends State<MusicApp> with WidgetsBindingObserver {
         if (didPop) return;
         _handleBackGestureSync();
       },
-      child: Scaffold(
+      child: Builder(builder: (context) {
+        final drawerWidth =
+            (MediaQuery.sizeOf(context).width * 0.88).clamp(280.0, 400.0);
+
+        final mainScaffold = Scaffold(
       resizeToAvoidBottomInset: false,
       body: PersistentOverlay(
         key: _overlayKey,
@@ -656,8 +750,241 @@ class _MusicAppState extends State<MusicApp> with WidgetsBindingObserver {
           }),
         ),
       ),
-    ),
-  );
+    );
+
+        final drawerChild = RepaintBoundary(
+          child: SizedBox(
+            width: drawerWidth,
+            height: double.infinity,
+            child: _buildProfileDrawer(context, drawerWidth),
+          ),
+        );
+        final appChild = RepaintBoundary(child: mainScaffold);
+
+        return AnimatedBuilder(
+          animation: _drawerCtrl,
+          builder: (context, child) {
+            final progress = _drawerCtrl.value.clamp(0.0, 1.0);
+            final isOpen = progress > 0.001;
+            return GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragUpdate: isOpen
+                  ? (details) {
+                      final delta = details.delta.dx / drawerWidth;
+                      _drawerCtrl.value =
+                          (_drawerCtrl.value + delta).clamp(0.0, 1.0);
+                    }
+                  : null,
+              onHorizontalDragEnd: isOpen
+                  ? (details) {
+                      final vx =
+                          details.velocity.pixelsPerSecond.dx / drawerWidth;
+                      if (vx < -1.2 || _drawerCtrl.value < 0.65) {
+                        _closeDrawer(velocity: vx);
+                      } else {
+                        _animateDrawerTo(1.0, velocity: vx);
+                      }
+                    }
+                  : null,
+              child: Stack(
+                children: [
+                  if (isOpen)
+                    Transform.translate(
+                      offset: Offset((progress - 1.0) * drawerWidth, 0),
+                      child: drawerChild,
+                    ),
+                  Transform.translate(
+                    offset: isOpen
+                        ? Offset(progress * drawerWidth, 0)
+                        : Offset.zero,
+                    child: Stack(
+                      children: [
+                        IgnorePointer(ignoring: isOpen, child: child!),
+                        if (isOpen)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _closeDrawer(),
+                              child: ColoredBox(
+                                color: Colors.black
+                                    .withValues(alpha: 0.45 * progress),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+          child: appChild,
+        );
+      }),
+    );
+  }
+
+  Widget _buildProfileDrawer(BuildContext context, double drawerWidth) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Material(
+      color: scheme.surface,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Material(
+                color: scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(24),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => _pushOnHome(const ProfilePage()),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            shape: BoxShape.circle,
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: (_profileAvatarPath != null &&
+                                  _profileAvatarPath!.isNotEmpty)
+                              ? Image.file(
+                                  File(_profileAvatarPath!),
+                                  width: 52,
+                                  height: 52,
+                                  cacheWidth: 156,
+                                  cacheHeight: 156,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Icon(
+                                    UserProfilePrefs
+                                        .avatarIcons[_profileIconIndex],
+                                    size: 26,
+                                    color: scheme.onPrimaryContainer,
+                                  ),
+                                )
+                              : Icon(
+                                  UserProfilePrefs
+                                      .avatarIcons[_profileIconIndex],
+                                  size: 26,
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _profileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: scheme.onSurface,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              if (_profileVibe.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: scheme.tertiaryContainer,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    _profileVibe,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: scheme.onTertiaryContainer,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 22,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+              const SizedBox(height: 14),
+              SquishyActionButton(
+                height: 52,
+                icon: const Icon(Icons.insights_rounded, size: 20),
+                label: const Text('Rewind'),
+                backgroundColor: scheme.primaryContainer,
+                foregroundColor: scheme.onPrimaryContainer,
+                onTap: () => _pushOnHome(const WrappedPage()),
+              ),
+              const SizedBox(height: 8),
+              ExpressiveButtonRow(
+                height: 50,
+                leftFlex: 1.0,
+                rightFlex: 1.35,
+                left: SquishyButtonParams(
+                  icon: const Icon(Icons.history_rounded, size: 19),
+                  label: const Text('History'),
+                  backgroundColor: scheme.secondaryContainer,
+                  foregroundColor: scheme.onSecondaryContainer,
+                  onTap: () => _pushOnHome(const RecentsPage()),
+                ),
+                right: SquishyButtonParams(
+                  icon: const Icon(Icons.album_rounded, size: 19),
+                  label: const Text('Releases'),
+                  backgroundColor: scheme.surfaceContainerHigh,
+                  foregroundColor: scheme.onSurface,
+                  onTap: () => _pushOnHome(const LatestReleasesPage()),
+                ),
+              ),
+              const Spacer(),
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+              const SizedBox(height: 14),
+              SquishyActionButton(
+                height: 48,
+                icon: const Icon(Icons.settings_rounded, size: 19),
+                label: const Text('Settings'),
+                backgroundColor: scheme.surfaceContainerHigh,
+                foregroundColor: scheme.onSurfaceVariant,
+                onTap: () {
+                  _drawerCtrl.stop();
+                  _drawerCtrl.value = 0.0;
+                  setState(() => _selectedIndex = 3);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

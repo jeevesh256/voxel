@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song.dart';
+import 'audio_tag_writer.dart';
 import 'dart:io';
 
 class SongMetadataCache {
@@ -31,11 +33,66 @@ class SongMetadataCache {
 
   static const String _cacheKey = 'song_metadata_cache';
   late SharedPreferences _prefs;
+  bool _initialized = false;
   final Map<String, Map<String, dynamic>> _cache = {};
 
   Future<void> initialize() async {
+    if (_initialized) return;
     _prefs = await SharedPreferences.getInstance();
     await _loadCache();
+    _initialized = true;
+  }
+
+  /// Reads embedded ID3/FLAC/M4A/OGG tags from disk for any [files] not yet
+  /// present in [_cache], e.g. after clearing app storage.
+  Future<int> hydrateMissingFromFiles(List<File> files) async {
+    await initialize();
+    final missingPaths = files
+        .map((f) => f.path)
+        .where((p) => p.isNotEmpty && !_cache.containsKey(p))
+        .toList();
+    if (missingPaths.isEmpty) return 0;
+
+    final dir = await getApplicationDocumentsDirectory();
+    final artDir = '${dir.path}/embedded_art';
+    final tagsList = await AudioTagWriter.readTagsBatch(missingPaths, artDir);
+    if (tagsList.isEmpty) return 0;
+
+    int count = 0;
+    bool updatedArt = false;
+    for (final entry in tagsList) {
+      final path = entry['filePath'] as String? ?? '';
+      if (path.isEmpty) continue;
+      final title = (entry['title'] as String? ?? '').trim();
+      final artist = (entry['artist'] as String? ?? '').trim();
+      final album = (entry['album'] as String? ?? '').trim();
+      final albumArt = (entry['albumArt'] as String? ?? '').trim();
+      final durationMs = (entry['durationMs'] as num?)?.toInt() ?? 0;
+
+      if (title.isEmpty &&
+          artist.isEmpty &&
+          album.isEmpty &&
+          albumArt.isEmpty &&
+          durationMs <= 0) {
+        continue;
+      }
+
+      final fallback = Song.fromFile(File(path));
+      _cache[path] = {
+        'title': title.isNotEmpty ? title : fallback.title,
+        'artist': artist.isNotEmpty ? artist : fallback.artist,
+        'album': album,
+        'albumArt': albumArt,
+        'duration': durationMs,
+      };
+      if (albumArt.isNotEmpty) updatedArt = true;
+      count++;
+    }
+    if (count > 0) {
+      await _saveCache();
+      notifyArtworkUpdated();
+    }
+    return count;
   }
 
   Future<void> _loadCache() async {
@@ -60,8 +117,8 @@ class SongMetadataCache {
     }
   }
 
-  /// Save metadata for a song
-  Future<void> saveMetadata(Song song) async {
+  /// Save metadata for a song (and write tags to the local audio file).
+  Future<bool> saveMetadata(Song song, {bool writeToFile = true}) async {
     _cache[song.filePath] = {
       'title': song.title,
       'artist': song.artist,
@@ -70,6 +127,14 @@ class SongMetadataCache {
       'duration': song.duration.inMilliseconds,
     };
     await _saveCache();
+    if (!writeToFile) return false;
+    return AudioTagWriter.writeTags(
+      filePath: song.filePath,
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      artworkPath: song.albumArt,
+    );
   }
 
   /// Get cached metadata for a file path

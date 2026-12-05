@@ -68,11 +68,20 @@ class _PlaylistPageState extends State<PlaylistPage> {
   void initState() {
     super.initState();
     _initializeCache();
+    _metadataCache.artworkVersion.addListener(_onMetadataUpdated);
     if (widget.playlistId == 'offline') {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           context.read<AudioPlayerService>().initOfflineFiles();
         }
+      });
+    }
+  }
+
+  void _onMetadataUpdated() {
+    if (mounted) {
+      setState(() {
+        _cachedFilteredSongs = null;
       });
     }
   }
@@ -91,6 +100,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
 
   @override
   void dispose() {
+    _metadataCache.artworkVersion.removeListener(_onMetadataUpdated);
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -467,27 +477,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
       song,
       file,
       accentColor,
-      onAdvancedSearch: (currentTitle, currentArtist) async {
-        Map<String, dynamic>? searchResult;
-        await _showMetadataSearchSheet(
-          context: context,
-          accentColor: accentColor,
-          setParentState: (fn) {
-            // we don't need this since EditMetadataSheet handles its state
-          },
-          onApply: (res, artPath) {
-            searchResult = {
-              'title': res.title,
-              'artist': res.artist,
-              'album': res.album.isNotEmpty ? res.album : 'Unknown',
-              'albumArt': artPath ?? song.albumArt,
-            };
-          },
-          currentTitle: currentTitle,
-          currentArtist: currentArtist,
-        );
-        return searchResult;
-      },
     );
 
     if (result != null && mounted) {
@@ -1299,10 +1288,10 @@ class _PlaylistPageState extends State<PlaylistPage> {
                       shape: BoxShape.circle,
                     ),
                     child: IconButton(
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.play_arrow_rounded,
                         size: 32,
-                        color: Colors.white,
+                        color: Theme.of(context).colorScheme.onPrimary,
                       ),
                       onPressed: (songs.isEmpty || _isLoadingSongs)
                           ? null

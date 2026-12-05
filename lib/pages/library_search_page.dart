@@ -39,21 +39,42 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
   final SongMetadataCache _metadataCache = SongMetadataCache();
   String _query = '';
   String? _appDocumentsPath;
+  Set<String> _existingArtistImages = const {};
 
   @override
   void initState() {
     super.initState();
     _metadataCache.initialize();
+    _metadataCache.artworkVersion.addListener(_onArtworkUpdated);
+    _loadDocumentsPath();
+  }
+
+  void _onArtworkUpdated() {
     _loadDocumentsPath();
   }
 
   Future<void> _loadDocumentsPath() async {
     final dir = await getApplicationDocumentsDirectory();
-    if (mounted) setState(() => _appDocumentsPath = dir.path);
+    final existing = <String>{};
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (name.startsWith('artist_img_') && name.endsWith('.jpg')) {
+          existing.add(name);
+        }
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _appDocumentsPath = dir.path;
+        _existingArtistImages = existing;
+      });
+    }
   }
 
   @override
   void dispose() {
+    _metadataCache.artworkVersion.removeListener(_onArtworkUpdated);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -63,8 +84,8 @@ class _LibrarySearchPageState extends State<LibrarySearchPage> {
     final appPath = _appDocumentsPath;
     if (appPath == null || appPath.isEmpty) return null;
     final safeName = artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-    final filePath = '$appPath/artist_img_$safeName.jpg';
-    if (File(filePath).existsSync()) return filePath;
+    final fileName = 'artist_img_$safeName.jpg';
+    if (_existingArtistImages.contains(fileName)) return '$appPath/$fileName';
     return null;
   }
 
