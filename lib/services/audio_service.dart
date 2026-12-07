@@ -47,7 +47,17 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   }
   // Global list of all radios in the app
   List<RadioStation> allRadios = [];
-  final AudioPlayer _player = AudioPlayer();
+  final AudioPlayer _player = AudioPlayer(
+    audioLoadConfiguration: const AudioLoadConfiguration(
+      androidLoadControl: AndroidLoadControl(
+        minBufferDuration: Duration(seconds: 30),
+        maxBufferDuration: Duration(seconds: 60),
+        bufferForPlaybackDuration: Duration(milliseconds: 2500),
+        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 5),
+      ),
+    ),
+  );
+  final Map<String, bool> _artExistsCache = {};
   final Map<String, List<File>> _playlists = {
     'liked': [],
     'offline': [],
@@ -264,13 +274,19 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       }
     });
 
-    _player.playerStateStream.listen((state) {
+    _player.playerStateStream
+        .distinct((a, b) =>
+            a.playing == b.playing && a.processingState == b.processingState)
+        .listen((state) {
       if (state.processingState == ProcessingState.idle && !state.playing) {
         if (_currentRadioStation != null) {
           _currentRadioStation = null;
           _currentMedia = null;
           _updateCurrentMediaSubject();
         }
+      }
+      if (!state.playing && _recentlyPlayedDirty) {
+        _flushRecentlyPlayed();
       }
       notifyListeners();
     });
@@ -355,8 +371,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _recentlyPlayedDirty = true;
     final now = DateTime.now();
     if (_prefs == null) return; // not yet initialized — dirty flag ensures flush after init
-    if (_lastSaveTime != null && now.difference(_lastSaveTime!).inSeconds < 10) {
-      return; // throttle: skip if we saved within the last 10 seconds
+    if (_lastSaveTime != null && now.difference(_lastSaveTime!).inSeconds < 30) {
+      return; // throttle: skip if we saved within the last 30 seconds
     }
     await _flushRecentlyPlayed();
   }
@@ -365,6 +381,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   /// Call this on significant events (play count change, track start, app pause).
   Future<void> _flushRecentlyPlayed() async {
     if (_prefs == null) return;
+    if (_recentlyPlayedItems.length > 100) {
+      _recentlyPlayedItems.removeRange(100, _recentlyPlayedItems.length);
+    }
     final encoded = _recentlyPlayedItems.map((item) => jsonEncode(item.toJson())).toList();
     await _prefs!.setStringList(_recentlyPlayedKey, encoded);
     _recentlyPlayedDirty = false;
@@ -441,8 +460,11 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           if (cachedAlbumArt.startsWith('http://') || cachedAlbumArt.startsWith('https://')) {
             artUri = Uri.parse(cachedAlbumArt);
           } else {
-            final artFile = File(cachedAlbumArt);
-            if (artFile.existsSync()) {
+            final exists = _artExistsCache.putIfAbsent(
+              cachedAlbumArt,
+              () => File(cachedAlbumArt).existsSync(),
+            );
+            if (exists) {
               artUri = Uri.file(cachedAlbumArt);
             }
           }
