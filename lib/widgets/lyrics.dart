@@ -432,7 +432,24 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
     }
   }
 
+  bool get _isRadioPlayback {
+    try {
+      if (context.read<AudioPlayerService>().isRadioPlaying) return true;
+    } catch (_) {}
+    return widget.metadata.extras?['isRadio'] == true;
+  }
+
   Future<void> _fetchLyrics() async {
+    if (_isRadioPlayback) {
+      setState(() {
+        _isLoading = false;
+        _lyricsResult = null;
+        _activeIndex = -1;
+        _lineKeys = [];
+      });
+      return;
+    }
+
     setState(() {
       _isLoading = true;
       _lyricsResult = null;
