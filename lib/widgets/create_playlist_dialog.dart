@@ -244,7 +244,8 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
               final scheme = Theme.of(context).colorScheme;
               final backgroundColor = scheme.surfaceContainerHigh;
 
-              return SafeArea(
+              return Material(
+                type: MaterialType.transparency,
                 child: Padding(
                   padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
                   child: AnimatedContainer(
@@ -256,7 +257,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                     ),
                     padding: EdgeInsets.only(
                       top: 12,
-                      bottom: MediaQuery.of(context).padding.bottom + 20,
+                      bottom: MediaQuery.paddingOf(context).bottom + 20,
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,

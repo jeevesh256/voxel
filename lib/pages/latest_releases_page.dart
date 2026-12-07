@@ -1,5 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'package:provider/provider.dart';
 
 import '../services/audio_service.dart';
@@ -16,8 +17,14 @@ class LatestReleasesPage extends StatefulWidget {
 }
 
 class _LatestReleasesPageState extends State<LatestReleasesPage> {
+  static List<({String libraryArtist, ITunesRelease release})>? _cachedReleases;
+  static DateTime? _cacheTimestamp;
+  static String _cachedArtistSig = '';
+  static const Duration _cacheTtl = Duration(minutes: 20);
+
   final ITunesService _itunesService = ITunesService();
   bool _loading = true;
+  bool _refreshing = false;
   List<({String libraryArtist, ITunesRelease release})> _releases = [];
 
   @override
@@ -26,7 +33,7 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
     _loadReleases();
   }
 
-  Future<void> _loadReleases() async {
+  Future<void> _loadReleases({bool forceRefresh = false}) async {
     final audioService = context.read<AudioPlayerService>();
     final offlineFiles = audioService.getPlaylistSongs('offline');
     final Map<String, ({List<String> tracks, List<String> albums, List<String> credits})>
@@ -57,12 +64,48 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
     }
 
     final artists = artistHints.keys.take(15).toList();
+    final artistSig = artists.join('|');
+    final now = DateTime.now();
+    final hasValidCache = !forceRefresh &&
+        _cachedReleases != null &&
+        _cachedArtistSig == artistSig &&
+        _cacheTimestamp != null &&
+        now.difference(_cacheTimestamp!) < _cacheTtl;
+
+    if (hasValidCache) {
+      if (mounted) {
+        setState(() {
+          _releases = List.of(_cachedReleases!);
+          _loading = false;
+        });
+      }
+      return;
+    }
+
+    // Show stale cache immediately while refreshing in the background
+    if (!forceRefresh &&
+        _cachedReleases != null &&
+        _cachedReleases!.isNotEmpty &&
+        mounted) {
+      setState(() {
+        _releases = List.of(_cachedReleases!);
+        _loading = false;
+        _refreshing = true;
+      });
+    } else if (mounted) {
+      setState(() {
+        _loading = _releases.isEmpty;
+        _refreshing = _releases.isNotEmpty;
+      });
+    }
+
     final collected = <({String libraryArtist, ITunesRelease release})>[];
     final seen = <String>{};
 
-    // Fetch in batches of 4 to avoid flooding the network
-    for (int i = 0; i < artists.length; i += 4) {
-      final batch = artists.skip(i).take(4);
+    // Fetch in batches of 6 and render progressively as batches arrive
+    for (int i = 0; i < artists.length; i += 6) {
+      if (!mounted) return;
+      final batch = artists.skip(i).take(6);
       final batchResults = await Future.wait(
         batch.map((artistName) async {
           final hints = artistHints[artistName]!;
@@ -84,27 +127,41 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
               .toList();
         }),
       );
+      bool addedAny = false;
       for (final list in batchResults) {
         for (final entry in list) {
           final key =
               '${entry.libraryArtist.toLowerCase()}::${entry.release.collectionName.toLowerCase()}';
           if (seen.add(key)) {
             collected.add(entry);
+            addedAny = true;
           }
         }
       }
+      if (addedAny && mounted) {
+        collected.sort((a, b) {
+          final da =
+              a.release.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final db =
+              b.release.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return db.compareTo(da);
+        });
+        setState(() {
+          _releases = List.of(collected);
+          _loading = false;
+        });
+      }
     }
 
-    collected.sort((a, b) {
-      final da = a.release.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final db = b.release.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return db.compareTo(da);
-    });
+    _cachedReleases = List.of(collected);
+    _cacheTimestamp = DateTime.now();
+    _cachedArtistSig = artistSig;
 
     if (mounted) {
       setState(() {
         _releases = collected;
         _loading = false;
+        _refreshing = false;
       });
     }
   }
@@ -134,7 +191,7 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final audioService = context.watch<AudioPlayerService>();
+    final audioService = context.read<AudioPlayerService>();
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -147,9 +204,32 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
           'Latest Releases',
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
+        actions: [
+          if (_refreshing)
+            Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: ExpressiveLoadingIndicator(color: scheme.primary),
+              ),
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded),
+              tooltip: 'Refresh releases',
+              onPressed: () => _loadReleases(forceRefresh: true),
+            ),
+        ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? Center(
+              child: SizedBox(
+                width: 44,
+                height: 44,
+                child: ExpressiveLoadingIndicator(color: scheme.primary),
+              ),
+            )
           : _releases.isEmpty
               ? Center(
                   child: Text(

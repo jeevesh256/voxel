@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../models/settings_model.dart';
@@ -457,10 +458,9 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
                                 child: FilledButton.tonalIcon(
                                   icon: _isScanning
                                       ? SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
+                                          width: 18,
+                                          height: 18,
+                                          child: ExpressiveLoadingIndicator(
                                             color: scheme.onSecondaryContainer,
                                           ),
                                         )
@@ -824,10 +824,12 @@ class _MusicSourcesPageState extends State<MusicSourcesPage>
                               ),
                             ),
                             if (_isSearchingDevices)
-                              const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: ExpressiveLoadingIndicator(
+                                  color: scheme.primary,
+                                ),
                               )
                             else
                               IconButton(
@@ -1301,10 +1303,10 @@ class _JellyfinServerDialogState extends State<_JellyfinServerDialog> {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
                     child: _isConnecting
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        ? SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: ExpressiveLoadingIndicator(color: Colors.white),
                           )
                         : const Text('Connect Jellyfin', style: TextStyle(fontWeight: FontWeight.bold)),
                   ),

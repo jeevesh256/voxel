@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'package:rxdart/rxdart.dart';
 import '../services/audio_service.dart';
 import 'package:provider/provider.dart';
@@ -478,7 +479,11 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
 
     if (_isLoading) {
       lyricsWidget = Center(
-        child: CircularProgressIndicator(color: cs.primary),
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: ExpressiveLoadingIndicator(color: cs.primary),
+        ),
       );
     } else if (_lyricsResult == null || (_lyricsResult!.syncedLyrics.isEmpty && _lyricsResult!.plainLyrics.isEmpty)) {
       lyricsWidget = Center(

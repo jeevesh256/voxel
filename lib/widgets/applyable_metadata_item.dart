@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'dart:typed_data';
 import '../services/metadata_service.dart';
 
@@ -70,11 +71,11 @@ class _ApplyableMetadataItemState extends State<ApplyableMetadataItem> {
                     color: Colors.grey[850],
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: const Center(
+                  child: Center(
                     child: SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      width: 18,
+                      height: 18,
+                      child: ExpressiveLoadingIndicator(),
                     ),
                   ),
                 );
@@ -132,10 +133,10 @@ class _ApplyableMetadataItemState extends State<ApplyableMetadataItem> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: _isApplying
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                ? SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: ExpressiveLoadingIndicator(),
                   )
                 : IconButton(
                     icon:

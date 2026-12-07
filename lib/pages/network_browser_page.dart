@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'package:provider/provider.dart';
 import 'dart:math' as math;
 import 'photo_slideshow_page.dart';
@@ -877,7 +878,11 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
                     child: _isLoading
                         ? Center(
                             key: const ValueKey('loading'),
-                            child: CircularProgressIndicator(color: scheme.primary),
+                            child: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: ExpressiveLoadingIndicator(color: scheme.primary),
+                            ),
                           )
                         : _error != null
                             ? Center(

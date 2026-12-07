@@ -11,6 +11,8 @@ import 'package:audio_session/audio_session.dart';
 import 'package:provider/provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:m3e_slider/m3e_slider.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'dart:io';
 import 'services/audio_service.dart';
 import 'models/settings_model.dart';
@@ -25,9 +27,9 @@ import 'pages/artist_page.dart';
 import 'pages/all_stations_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/wrapped_page.dart';
-import 'pages/recents_page.dart';
-import 'pages/latest_releases_page.dart';
+import 'pages/music_sources_page.dart';
 import 'widgets/persistent_overlay.dart';
+import 'widgets/bottom_chrome_metrics.dart';
 import 'widgets/squishy_action_button.dart';
 import 'widgets/voxel_toast.dart';
 import 'widgets/player_theme_wrapper.dart';
@@ -133,10 +135,14 @@ class _MyInitializerState extends State<MyInitializer> {
     }
 
     if (_isLoading || _audioService == null || _playlistHandler == null) {
-      return const MaterialApp(
+      return MaterialApp(
         home: Scaffold(
           body: Center(
-            child: CircularProgressIndicator(),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: ExpressiveLoadingIndicator(),
+            ),
           ),
         ),
       );
@@ -363,8 +369,8 @@ class _MusicAppState extends State<MusicApp>
   static const _backChannel = MethodChannel('com.example.voxel/back_navigation');
   static const SpringDescription _drawerSpring = SpringDescription(
     mass: 1.0,
-    stiffness: 380.0,
-    damping: 32.0,
+    stiffness: 210.0,
+    damping: 26.5,
   );
   late int _selectedIndex;
   final _searchKey = GlobalKey<SearchPageState>();
@@ -384,6 +390,9 @@ class _MusicAppState extends State<MusicApp>
   bool _stackRefreshScheduled = false;
   DateTime? _lastBackTime;
   StreamSubscription<String>? _radioErrorSub;
+  Timer? _sleepTimer;
+  Timer? _sleepTicker;
+  DateTime? _sleepEndsAt;
 
   late final List<_OverlayNavigatorObserver> _navigatorObservers;
 
@@ -521,6 +530,8 @@ class _MusicAppState extends State<MusicApp>
 
   @override
   void dispose() {
+    _sleepTimer?.cancel();
+    _sleepTicker?.cancel();
     UserProfilePrefs.profileVersion.removeListener(_loadUserProfile);
     _drawerCtrl.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -609,7 +620,7 @@ class _MusicAppState extends State<MusicApp>
       },
       child: Builder(builder: (context) {
         final drawerWidth =
-            (MediaQuery.sizeOf(context).width * 0.88).clamp(280.0, 400.0);
+            (MediaQuery.sizeOf(context).width * 0.80).clamp(280.0, 340.0);
 
         final mainScaffold = Scaffold(
       resizeToAvoidBottomInset: false,
@@ -826,165 +837,645 @@ class _MusicAppState extends State<MusicApp>
 
   Widget _buildProfileDrawer(BuildContext context, double drawerWidth) {
     final scheme = Theme.of(context).colorScheme;
+    final sleepBadge = _sleepTimerRemainingBadge();
+    final navBarHeight = BottomChromeMetrics.of(context).navBarHeight;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Material(
       color: scheme.surface,
       child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Material(
-                color: scheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(24),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => _pushOnHome(const ProfilePage()),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Full-bleed borderless profile header
+            InkWell(
+              onTap: () => _pushOnHome(const ProfilePage()),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        shape: BoxShape.circle,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: (_profileAvatarPath != null &&
+                              _profileAvatarPath!.isNotEmpty)
+                          ? Image.file(
+                              File(_profileAvatarPath!),
+                              width: 56,
+                              height: 56,
+                              cacheWidth: 168,
+                              cacheHeight: 168,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Icon(
+                                UserProfilePrefs
+                                    .avatarIcons[_profileIconIndex],
+                                size: 28,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                            )
+                          : Icon(
+                              UserProfilePrefs
+                                  .avatarIcons[_profileIconIndex],
+                              size: 28,
+                              color: scheme.onPrimaryContainer,
+                            ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _profileName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: scheme.onSurface,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          if (_profileVibe.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              _profileVibe,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: scheme.primary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            const SizedBox(height: 6),
+
+            // Full-bleed borderless list (like SettingsPage)
+            _drawerListTile(
+              icon: Icons.bar_chart_rounded,
+              label: 'Rewind',
+              onTap: () => _pushOnHome(const WrappedPage()),
+            ),
+            _drawerListTile(
+              icon: Icons.folder_copy_rounded,
+              label: 'Music Sources',
+              onTap: () => _pushOnHome(const MusicSourcesPage()),
+            ),
+            _drawerListTile(
+              icon: Icons.bedtime_rounded,
+              label: 'Sleep Timer',
+              inlineNote: sleepBadge,
+              isActive: sleepBadge != null,
+              onTap: () {
+                _closeDrawer();
+                _showSleepTimerSheet();
+              },
+            ),
+            _drawerListTile(
+              icon: Icons.settings_rounded,
+              label: 'Settings',
+              onTap: () {
+                _drawerCtrl.stop();
+                _drawerCtrl.value = 0.0;
+                setState(() => _selectedIndex = 3);
+              },
+            ),
+
+            const Spacer(),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            Padding(
+              padding: EdgeInsets.only(bottom: bottomInset),
+              child: SizedBox(
+                height: navBarHeight,
+                child: Center(
+                  child: _drawerListTile(
+                    icon: Icons.info_rounded,
+                    label: 'About',
+                    onTap: () {
+                      _closeDrawer();
+                      _showAboutSheet();
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _drawerListTile({
+    required IconData icon,
+    required String label,
+    String? inlineNote,
+    bool isActive = false,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+      leading: Icon(
+        icon,
+        size: 22,
+        color: isActive ? scheme.primary : scheme.onSurfaceVariant,
+      ),
+      title: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 15.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          if (inlineNote != null) ...[
+            const SizedBox(width: 12),
+            Container(
+              width: 1,
+              height: 13,
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              inlineNote,
+              style: TextStyle(
+                color: scheme.primary.withValues(alpha: 0.9),
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+      onTap: onTap,
+    );
+  }
+
+  Future<void> _showAboutSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4.5,
+                    decoration: BoxDecoration(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(2.25),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 26),
+                Row(
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Icon(
+                        Icons.graphic_eq_rounded,
+                        size: 26,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Voxel',
+                            style: TextStyle(
+                              color: scheme.onSurface,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Music & Radio Player',
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: ShapeDecoration(
+                        color: scheme.secondaryContainer,
+                        shape: const StadiumBorder(),
+                      ),
+                      child: Text(
+                        'v1.0.0',
+                        style: TextStyle(
+                          color: scheme.onSecondaryContainer,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  'Play local audio, Jellyfin, WebDAV, UPnP, and live radio in a clean Material 3 Expressive experience.',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 13.5,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 26),
+                ExpressiveButtonRow(
+                  height: 50,
+                  leftFlex: 1.2,
+                  rightFlex: 1.0,
+                  left: SquishyButtonParams(
+                    label: const Text('Licenses'),
+                    backgroundColor: scheme.surfaceContainerHighest,
+                    foregroundColor: scheme.onSurfaceVariant,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      showLicensePage(
+                        context: context,
+                        applicationName: 'Voxel',
+                        applicationVersion: '1.0.0',
+                      );
+                    },
+                  ),
+                  right: SquishyButtonParams(
+                    label: const Text('Done'),
+                    backgroundColor: scheme.primary,
+                    foregroundColor: scheme.onPrimary,
+                    onTap: () => Navigator.of(ctx).pop(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String? _sleepTimerRemainingBadge() {
+    final endsAt = _sleepEndsAt;
+    if (endsAt == null) return null;
+    final remaining = endsAt.difference(DateTime.now());
+    if (remaining.inSeconds <= 0) return null;
+    final mins = (remaining.inSeconds / 60).ceil();
+    return '${mins}m';
+  }
+
+  void _setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTicker?.cancel();
+    _sleepTimer = null;
+    _sleepTicker = null;
+
+    if (duration == null) {
+      setState(() => _sleepEndsAt = null);
+      VoxelToast.show(context, 'Sleep timer turned off');
+      return;
+    }
+
+    final endsAt = DateTime.now().add(duration);
+    setState(() => _sleepEndsAt = endsAt);
+
+    _sleepTicker = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!mounted || _sleepEndsAt == null) return;
+      setState(() {});
+    });
+
+    _sleepTimer = Timer(duration, () async {
+      _sleepTicker?.cancel();
+      _sleepTicker = null;
+      _sleepTimer = null;
+      if (!mounted) return;
+      setState(() => _sleepEndsAt = null);
+      try {
+        final audioService = context.read<AudioPlayerService>();
+        if (audioService.isPlaying) {
+          await audioService.playPause();
+        }
+      } catch (_) {}
+      if (mounted) {
+        VoxelToast.show(
+          context,
+          'Sleep timer paused playback',
+          icon: Icons.bedtime_rounded,
+        );
+      }
+    });
+
+    VoxelToast.show(
+      context,
+      'Sleep timer set for ${duration.inMinutes} min',
+      icon: Icons.bedtime_rounded,
+    );
+  }
+
+  Future<void> _showSleepTimerSheet() async {
+    const presets = [15, 30, 45, 60, 90];
+    int selectedMinutes = 30;
+    if (_sleepEndsAt != null) {
+      final rem =
+          (_sleepEndsAt!.difference(DateTime.now()).inSeconds / 60).ceil();
+      if (rem >= 5 && rem <= 120) {
+        selectedMinutes = ((rem / 5).round() * 5).clamp(5, 120);
+      }
+    }
+
+    Timer? sheetTicker;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            sheetTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+              if (!ctx.mounted) return;
+              setSheetState(() {});
+            });
+
+            final endsAt = _sleepEndsAt;
+            final remaining = endsAt?.difference(DateTime.now());
+            final isActive =
+                endsAt != null && remaining != null && remaining.inSeconds > 0;
+
+            String remainingClock = '';
+            if (isActive) {
+              final totalSec = remaining.inSeconds;
+              final h = totalSec ~/ 3600;
+              final m = (totalSec % 3600) ~/ 60;
+              final s = totalSec % 60;
+              remainingClock = h > 0
+                  ? '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}'
+                  : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+            }
+
+            final hours = selectedMinutes ~/ 60;
+            final mins = selectedMinutes % 60;
+            final durationText = hours > 0
+                ? (mins > 0 ? '${hours}h ${mins}m' : '${hours}h')
+                : '$selectedMinutes min';
+
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4.5,
+                        decoration: BoxDecoration(
+                          color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(2.25),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    Row(
                       children: [
                         Container(
-                          width: 52,
-                          height: 52,
+                          width: 48,
+                          height: 48,
                           decoration: BoxDecoration(
                             color: scheme.primaryContainer,
-                            shape: BoxShape.circle,
+                            borderRadius: BorderRadius.circular(16),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: (_profileAvatarPath != null &&
-                                  _profileAvatarPath!.isNotEmpty)
-                              ? Image.file(
-                                  File(_profileAvatarPath!),
-                                  width: 52,
-                                  height: 52,
-                                  cacheWidth: 156,
-                                  cacheHeight: 156,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Icon(
-                                    UserProfilePrefs
-                                        .avatarIcons[_profileIconIndex],
-                                    size: 26,
-                                    color: scheme.onPrimaryContainer,
-                                  ),
-                                )
-                              : Icon(
-                                  UserProfilePrefs
-                                      .avatarIcons[_profileIconIndex],
-                                  size: 26,
-                                  color: scheme.onPrimaryContainer,
-                                ),
+                          child: Icon(
+                            Icons.bedtime_rounded,
+                            size: 23,
+                            color: scheme.onPrimaryContainer,
+                          ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 14),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                _profileName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                'Sleep Timer',
                                 style: TextStyle(
                                   color: scheme.onSurface,
-                                  fontSize: 18,
+                                  fontSize: 21,
                                   fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.2,
+                                  letterSpacing: -0.3,
                                 ),
                               ),
-                              if (_profileVibe.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: scheme.tertiaryContainer,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Text(
-                                    _profileVibe,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: scheme.onTertiaryContainer,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
+                              const SizedBox(height: 2),
+                              Text(
+                                isActive
+                                    ? 'Timer active · $remainingClock remaining'
+                                    : 'Pause playback after',
+                                style: TextStyle(
+                                  color: isActive
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                  fontSize: 13.5,
+                                  fontWeight: isActive
+                                      ? FontWeight.w700
+                                      : FontWeight.w400,
                                 ),
-                              ],
+                              ),
                             ],
                           ),
                         ),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 22,
-                          color: scheme.onSurfaceVariant,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 8),
+                          decoration: ShapeDecoration(
+                            color: scheme.primaryContainer,
+                            shape: const StadiumBorder(),
+                          ),
+                          child: Text(
+                            durationText,
+                            style: TextStyle(
+                              color: scheme.onPrimaryContainer,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                  ),
+                    const SizedBox(height: 24),
+
+                    // Native Voxel M3ESlider
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: M3ESlider(
+                        value: selectedMinutes.toDouble(),
+                        min: 5.0,
+                        max: 120.0,
+                        onChanged: (v) {
+                          final snapped = ((v / 5).round() * 5).clamp(5, 120);
+                          if (snapped != selectedMinutes) {
+                            if (snapped == 5 ||
+                                snapped == 120 ||
+                                presets.contains(snapped)) {
+                              try {
+                                final settings = ctx.read<SettingsModel>();
+                                if (settings.hapticsEnabled) {
+                                  HapticFeedback.lightImpact();
+                                }
+                              } catch (_) {
+                                HapticFeedback.lightImpact();
+                              }
+                            }
+                            setSheetState(() => selectedMinutes = snapped);
+                          }
+                        },
+                        decoration: M3ESliderDecoration(
+                          trackHeight: 12.0,
+                          thumbWidth: 4.0,
+                          thumbHeight: 24.0,
+                          haptic: M3EHapticFeedback.light,
+                          colors: M3ESliderDefaults.colors(ctx).copyWith(
+                            activeTrackColor: scheme.primary,
+                            inactiveTrackColor:
+                                scheme.primary.withValues(alpha: 0.25),
+                            thumbColor: scheme.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            '5 min',
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '2 hours',
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+
+                    // Connected M3E ExpressiveButtonGroup preset strip
+                    ExpressiveButtonGroup(
+                      height: 46,
+                      selectedIndex: presets.indexOf(selectedMinutes) >= 0
+                          ? presets.indexOf(selectedMinutes)
+                          : null,
+                      items: presets.map((mins) {
+                        final selected = selectedMinutes == mins;
+                        return SquishyButtonParams(
+                          label: Text('${mins}m'),
+                          backgroundColor: selected
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          foregroundColor: selected
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant,
+                          onTap: () {
+                            setSheetState(() => selectedMinutes = mins);
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 24),
+
+                    // Native Voxel ExpressiveButtonRow (no icons)
+                    ExpressiveButtonRow(
+                      height: 52,
+                      leftFlex: isActive ? 1.15 : 1.0,
+                      rightFlex: 1.75,
+                      left: SquishyButtonParams(
+                        label: Text(isActive ? 'Turn Off' : 'Cancel'),
+                        backgroundColor: isActive
+                            ? scheme.errorContainer
+                            : scheme.surfaceContainerHighest,
+                        foregroundColor: isActive
+                            ? scheme.onErrorContainer
+                            : scheme.onSurfaceVariant,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          if (isActive) {
+                            _setSleepTimer(null);
+                          }
+                        },
+                      ),
+                      right: SquishyButtonParams(
+                        label: Text(isActive ? 'Update Timer' : 'Start Timer'),
+                        backgroundColor: scheme.primary,
+                        foregroundColor: scheme.onPrimary,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _setSleepTimer(Duration(minutes: selectedMinutes));
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 14),
-              Divider(
-                height: 1,
-                thickness: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.35),
-              ),
-              const SizedBox(height: 14),
-              SquishyActionButton(
-                height: 52,
-                icon: const Icon(Icons.insights_rounded, size: 20),
-                label: const Text('Rewind'),
-                backgroundColor: scheme.primaryContainer,
-                foregroundColor: scheme.onPrimaryContainer,
-                onTap: () => _pushOnHome(const WrappedPage()),
-              ),
-              const SizedBox(height: 8),
-              ExpressiveButtonRow(
-                height: 50,
-                leftFlex: 1.0,
-                rightFlex: 1.35,
-                left: SquishyButtonParams(
-                  icon: const Icon(Icons.history_rounded, size: 19),
-                  label: const Text('History'),
-                  backgroundColor: scheme.secondaryContainer,
-                  foregroundColor: scheme.onSecondaryContainer,
-                  onTap: () => _pushOnHome(const RecentsPage()),
-                ),
-                right: SquishyButtonParams(
-                  icon: const Icon(Icons.album_rounded, size: 19),
-                  label: const Text('Releases'),
-                  backgroundColor: scheme.surfaceContainerHigh,
-                  foregroundColor: scheme.onSurface,
-                  onTap: () => _pushOnHome(const LatestReleasesPage()),
-                ),
-              ),
-              const Spacer(),
-              Divider(
-                height: 1,
-                thickness: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.35),
-              ),
-              const SizedBox(height: 14),
-              SquishyActionButton(
-                height: 48,
-                icon: const Icon(Icons.settings_rounded, size: 19),
-                label: const Text('Settings'),
-                backgroundColor: scheme.surfaceContainerHigh,
-                foregroundColor: scheme.onSurfaceVariant,
-                onTap: () {
-                  _drawerCtrl.stop();
-                  _drawerCtrl.value = 0.0;
-                  setState(() => _selectedIndex = 3);
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
+            );
+          },
+        );
+      },
     );
+    sheetTicker?.cancel();
   }
 }
 

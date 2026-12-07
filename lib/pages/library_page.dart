@@ -1658,8 +1658,11 @@ class LibraryPageState extends State<LibraryPage>
   // ─── DIALOGS ────────────────────────────────────────────────────────────────
 
   Future<void> _showCreatePlaylistDialog() async {
-    final result = await showDialog<Map<String, dynamic>>(
+    final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
       builder: (context) {
         return const CreatePlaylistDialog(
           titleText: 'Create Playlist',

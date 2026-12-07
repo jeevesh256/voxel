@@ -32,6 +32,25 @@ class UserProfilePrefs {
     'Bass Chaser',
     'Chill Mode',
   ];
+
+  static IconData vibeIcon(String vibe) {
+    switch (vibe) {
+      case 'Audiophile':
+        return Icons.headphones_rounded;
+      case 'Night Owl':
+        return Icons.nights_stay_rounded;
+      case 'Crate Digger':
+        return Icons.album_rounded;
+      case 'Radio Head':
+        return Icons.radio_rounded;
+      case 'Bass Chaser':
+        return Icons.graphic_eq_rounded;
+      case 'Chill Mode':
+        return Icons.spa_rounded;
+      default:
+        return Icons.tag_rounded;
+    }
+  }
 }
 
 class ProfilePage extends StatefulWidget {
@@ -43,6 +62,7 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _customTagController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
   String? _avatarPath;
@@ -155,9 +175,63 @@ class _ProfilePageState extends State<ProfilePage> {
     Navigator.of(context).pop(true);
   }
 
+  Future<void> _showCustomTagDialog() async {
+    final isPreset = UserProfilePrefs.vibes.contains(_selectedVibe);
+    _customTagController.text = isPreset ? '' : _selectedVibe;
+    final custom = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return AlertDialog(
+          backgroundColor: scheme.surfaceContainerHigh,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          title: const Text(
+            'Custom Tag',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          content: TextField(
+            controller: _customTagController,
+            autofocus: true,
+            maxLength: 20,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              hintText: 'e.g. Late Night Mix',
+              filled: true,
+              fillColor: scheme.surfaceContainer,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: BorderSide.none,
+              ),
+            ),
+            onSubmitted: (val) => Navigator.of(ctx).pop(val.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(ctx).pop(_customTagController.text.trim()),
+              child: const Text('Apply'),
+            ),
+          ],
+        );
+      },
+    );
+    if (custom != null && mounted) {
+      setState(() {
+        _selectedVibe = custom;
+      });
+    }
+  }
+
   @override
   void dispose() {
     _nameController.dispose();
+    _customTagController.dispose();
     super.dispose();
   }
 
@@ -185,299 +259,261 @@ class _ProfilePageState extends State<ProfilePage> {
       body: ListView(
         padding: EdgeInsets.fromLTRB(
           20,
-          8,
+          12,
           20,
           MediaQuery.of(context).padding.bottom + 28,
         ),
         children: [
-          // Live Preview Card
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Row(
-              children: [
-                GestureDetector(
-                  onTap: _pickAvatar,
-                  child: Stack(
-                    children: [
-                      Container(
-                        width: 78,
-                        height: 78,
-                        decoration: BoxDecoration(
-                          color: scheme.primaryContainer,
-                          shape: BoxShape.circle,
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: hasCustomPhoto
-                            ? Image.file(
-                                File(_avatarPath!),
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Icon(
-                                  UserProfilePrefs
-                                      .avatarIcons[_selectedIconIndex],
-                                  size: 36,
-                                  color: scheme.onPrimaryContainer,
-                                ),
-                              )
-                            : Icon(
+          // Centered Hero Header
+          Column(
+            children: [
+              GestureDetector(
+                onTap: _pickAvatar,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: 116,
+                      height: 116,
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        shape: BoxShape.circle,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: hasCustomPhoto
+                          ? Image.file(
+                              File(_avatarPath!),
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Icon(
                                 UserProfilePrefs
                                     .avatarIcons[_selectedIconIndex],
-                                size: 36,
+                                size: 52,
                                 color: scheme.onPrimaryContainer,
                               ),
-                      ),
-                      Positioned(
-                        right: 0,
-                        bottom: 0,
-                        child: Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: scheme.primary,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: scheme.surfaceContainerLow,
-                              width: 2.5,
+                            )
+                          : Icon(
+                              UserProfilePrefs
+                                  .avatarIcons[_selectedIconIndex],
+                              size: 52,
+                              color: scheme.onPrimaryContainer,
                             ),
-                          ),
-                          child: Icon(
-                            Icons.photo_camera_rounded,
-                            size: 14,
-                            color: scheme.onPrimary,
+                    ),
+                    Positioned(
+                      right: 2,
+                      bottom: 2,
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: scheme.primary,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: scheme.surface,
+                            width: 2.5,
                           ),
                         ),
+                        child: Icon(
+                          Icons.photo_camera_rounded,
+                          size: 16,
+                          color: scheme.onPrimary,
+                        ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+              const SizedBox(height: 14),
+              Text(
+                previewName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                ),
+              ),
+              if (_selectedVibe.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: scheme.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      Icon(
+                        UserProfilePrefs.vibeIcon(_selectedVibe),
+                        size: 14,
+                        color: scheme.onTertiaryContainer,
+                      ),
+                      const SizedBox(width: 6),
                       Text(
-                        previewName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        _selectedVibe,
                         style: TextStyle(
-                          color: scheme.onSurface,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
+                          color: scheme.onTertiaryContainer,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (_selectedVibe.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: scheme.tertiaryContainer,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            _selectedVibe,
-                            style: TextStyle(
-                              color: scheme.onTertiaryContainer,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ] else ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          'Tap photo to change',
-                          style: TextStyle(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
-                if (hasCustomPhoto)
-                  Tooltip(
-                    message: 'Clear photo',
-                    child: Material(
-                      color: scheme.surfaceContainerHigh,
-                      shape: const StadiumBorder(),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: _removeAvatar,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.hide_image_outlined,
-                                size: 15,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Clear',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
               ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Identity card (Name + Avatar Icon)
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Display Name',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.3,
-                  ),
-                ),
+              if (hasCustomPhoto) ...[
                 const SizedBox(height: 8),
-                TextField(
-                  controller: _nameController,
-                  textCapitalization: TextCapitalization.words,
-                  maxLength: 24,
-                  style: TextStyle(
-                    color: scheme.onSurface,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
+                TextButton.icon(
+                  onPressed: _removeAvatar,
+                  style: TextButton.styleFrom(
+                    foregroundColor: scheme.onSurfaceVariant,
+                    visualDensity: VisualDensity.compact,
                   ),
-                  decoration: InputDecoration(
-                    hintText: 'Voxel',
-                    counterText: '',
-                    filled: true,
-                    fillColor: scheme.surfaceContainerHigh,
-                    prefixIcon: Icon(
-                      Icons.badge_rounded,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  'Avatar Icon',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: List.generate(
-                    UserProfilePrefs.avatarIcons.length,
-                    (index) {
-                      final selected =
-                          !hasCustomPhoto && index == _selectedIconIndex;
-                      return GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _selectedIconIndex = index;
-                            _avatarPath = null;
-                          });
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          width: 46,
-                          height: 46,
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? scheme.primaryContainer
-                                : scheme.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(
-                                selected ? 14 : 23),
-                          ),
-                          child: Icon(
-                            UserProfilePrefs.avatarIcons[index],
-                            color: selected
-                                ? scheme.onPrimaryContainer
-                                : scheme.onSurfaceVariant,
-                            size: 22,
-                          ),
-                        ),
-                      );
-                    },
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text(
+                    'Remove photo',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
+            ],
+          ),
+          const SizedBox(height: 24),
+
+          // Display Name
+          Text(
+            'Display Name',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
             ),
           ),
-          const SizedBox(height: 14),
-
-          // Listener Vibe card
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(24),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _nameController,
+            textCapitalization: TextCapitalization.words,
+            maxLength: 24,
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Listener Vibe',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: UserProfilePrefs.vibes.map((vibe) {
-                    final selected = _selectedVibe == vibe;
-                    return Material(
+            decoration: InputDecoration(
+              hintText: 'Voxel',
+              counterText: '',
+              filled: true,
+              fillColor: scheme.surfaceContainerHigh,
+              prefixIcon: Icon(
+                Icons.badge_rounded,
+                color: scheme.onSurfaceVariant,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(18),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+          const SizedBox(height: 22),
+
+          // Avatar Icon
+          Text(
+            'Avatar Icon',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: List.generate(
+              UserProfilePrefs.avatarIcons.length,
+              (index) {
+                final selected =
+                    !hasCustomPhoto && index == _selectedIconIndex;
+                return GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _selectedIconIndex = index;
+                      _avatarPath = null;
+                    });
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
                       color: selected
-                          ? scheme.tertiaryContainer
+                          ? scheme.primaryContainer
                           : scheme.surfaceContainerHigh,
-                      shape: const StadiumBorder(),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: () {
-                          setState(() {
-                            _selectedVibe = selected ? '' : vibe;
-                          });
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 9),
-                          child: Text(
+                      borderRadius: BorderRadius.circular(selected ? 15 : 24),
+                    ),
+                    child: Icon(
+                      UserProfilePrefs.avatarIcons[index],
+                      color: selected
+                          ? scheme.onPrimaryContainer
+                          : scheme.onSurfaceVariant,
+                      size: 22,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 22),
+
+          // Profile Tag
+          Text(
+            'Profile Tag',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ...UserProfilePrefs.vibes.map((vibe) {
+                final selected = _selectedVibe == vibe;
+                return Material(
+                  color: selected
+                      ? scheme.tertiaryContainer
+                      : scheme.surfaceContainerHigh,
+                  shape: const StadiumBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () {
+                      setState(() {
+                        _selectedVibe = selected ? '' : vibe;
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            UserProfilePrefs.vibeIcon(vibe),
+                            size: 16,
+                            color: selected
+                                ? scheme.onTertiaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
                             vibe,
                             style: TextStyle(
                               color: selected
@@ -487,19 +523,89 @@ class _ProfilePageState extends State<ProfilePage> {
                               fontSize: 13,
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                    );
-                  }).toList(),
+                    ),
+                  ),
+                );
+              }),
+              if (_selectedVibe.isNotEmpty &&
+                  !UserProfilePrefs.vibes.contains(_selectedVibe))
+                Material(
+                  color: scheme.tertiaryContainer,
+                  shape: const StadiumBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => setState(() => _selectedVibe = ''),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.tag_rounded,
+                            size: 16,
+                            color: scheme.onTertiaryContainer,
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            _selectedVibe,
+                            style: TextStyle(
+                              color: scheme.onTertiaryContainer,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.close_rounded,
+                            size: 14,
+                            color: scheme.onTertiaryContainer,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-              ],
-            ),
+              Material(
+                color: scheme.surfaceContainerHigh,
+                shape: const StadiumBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: _showCustomTagDialog,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.add_rounded,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Custom',
+                          style: TextStyle(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 28),
 
           // Squishy Reset / Save Row
           ExpressiveButtonRow(
-            height: 50,
+            height: 52,
             leftFlex: 1.0,
             rightFlex: 1.8,
             left: SquishyButtonParams(

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'package:provider/provider.dart';
 import '../models/settings_model.dart';
 import '../services/audio_service.dart';
@@ -441,8 +442,11 @@ class _PlaylistPageState extends State<PlaylistPage> {
   }
 
   Future<void> _createPlaylistWithSong(File song) async {
-    final result = await showDialog<Map<String, dynamic>>(
+    final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
       builder: (context) {
         return const CreatePlaylistDialog(
           titleText: 'Create Playlist',
@@ -712,12 +716,15 @@ class _PlaylistPageState extends State<PlaylistPage> {
                             builder: (context, snapshot) {
                               if (snapshot.connectionState ==
                                   ConnectionState.waiting) {
-                                return const Center(
+                                return Center(
                                   child: SizedBox(
-                                    width: 26,
-                                    height: 26,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2.2),
+                                    width: 34,
+                                    height: 34,
+                                    child: ExpressiveLoadingIndicator(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary,
+                                    ),
                                   ),
                                 );
                               }
@@ -1261,9 +1268,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      width: 20,
+                      height: 20,
+                      child: ExpressiveLoadingIndicator(),
                     ),
                     SizedBox(width: 12),
                     Text('Loading songs...',

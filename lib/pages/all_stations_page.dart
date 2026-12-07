@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import '../models/radio_station.dart';
 import '../models/settings_model.dart';
 import '../services/audio_service.dart';
@@ -205,12 +206,18 @@ class _AllStationsPageState extends State<AllStationsPage> {
             ),
           ),
           if (_isLoading)
-            const SliverFillRemaining(
+            SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
                 child: Padding(
-                  padding: EdgeInsets.all(48.0),
-                  child: CircularProgressIndicator(),
+                  padding: const EdgeInsets.all(48.0),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: ExpressiveLoadingIndicator(
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
                 ),
               ),
             )

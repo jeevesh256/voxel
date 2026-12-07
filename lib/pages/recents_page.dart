@@ -24,6 +24,7 @@ class RecentsPage extends StatefulWidget {
 class _RecentsPageState extends State<RecentsPage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  double? _dragStartX;
   static const List<String> _filters = [
     'All',
     'Songs',
@@ -35,11 +36,6 @@ class _RecentsPageState extends State<RecentsPage>
   void initState() {
     super.initState();
     _tabController = TabController(length: _filters.length, vsync: this);
-    _tabController.addListener(() {
-      if (!_tabController.indexIsChanging && mounted) {
-        setState(() {});
-      }
-    });
   }
 
   @override
@@ -214,117 +210,11 @@ class _RecentsPageState extends State<RecentsPage>
     );
   }
 
-  Widget _buildFilterTabPage(
-    BuildContext context,
-    AudioPlayerService audioService,
-    ColorScheme scheme,
-    String filter,
-  ) {
-    final items = audioService.recentlyPlayedItems
-        .where((item) => _matchesFilter(item, filter))
-        .toList();
-
-    final List<({String? header, RecentlyPlayedItem? item})> rows = [];
-    String? lastGroup;
-    for (final item in items) {
-      final group = _dateGroupLabel(item.timestamp);
-      if (group != lastGroup) {
-        rows.add((header: group, item: null));
-        lastGroup = group;
-      }
-      rows.add((header: null, item: item));
-    }
-
-    if (rows.isEmpty) {
-      return Center(
-        child: Text(
-          'No recent listening history yet',
-          style: TextStyle(
-            color: scheme.onSurfaceVariant,
-            fontSize: 15,
-          ),
-        ),
-      );
-    }
-
-    return ListView.builder(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).padding.bottom + 24,
-      ),
-      itemCount: rows.length,
-      itemBuilder: (context, index) {
-        final row = rows[index];
-        if (row.header != null) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-            child: Text(
-              row.header!,
-              style: TextStyle(
-                color: scheme.onSurface,
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.2,
-              ),
-            ),
-          );
-        }
-        final item = row.item!;
-        final title = item.id == 'offline' ? 'Offline' : item.title;
-        final typeTag = (item.type == 'artist' || item.id.startsWith('artist-'))
-            ? 'Artist'
-            : (item.type == 'radio'
-                ? 'Radio'
-                : (item.type == 'playlist' ? 'Playlist' : 'Song'));
-        final sub = item.subtitle.isNotEmpty
-            ? '${item.subtitle} • $typeTag'
-            : typeTag;
-
-        return InkWell(
-          onTap: () => _handleTap(context, audioService, item),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                _buildLeading(context, audioService, item),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: scheme.onSurface,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        sub,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: scheme.onSurfaceVariant,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final audioService = context.watch<AudioPlayerService>();
+    final items = context.select<AudioPlayerService, List<RecentlyPlayedItem>>(
+      (s) => s.recentlyPlayedItems,
+    );
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -345,19 +235,218 @@ class _RecentsPageState extends State<RecentsPage>
               controller: _tabController,
               tabs: _filters,
               selectedIndex: _tabController.index,
-              onTabChanged: (index) {
-                setState(() {});
-              },
+              onTabChanged: (_) {},
             ),
           ),
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: _filters
-            .map((filter) =>
-                _buildFilterTabPage(context, audioService, scheme, filter))
-            .toList(),
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (details) {
+          _dragStartX = details.globalPosition.dx;
+        },
+        onHorizontalDragEnd: (details) {
+          if (_dragStartX != null) {
+            final screenWidth = MediaQuery.sizeOf(context).width;
+            if (_dragStartX! < 40.0 || _dragStartX! > screenWidth - 40.0) {
+              return;
+            }
+          }
+
+          final vx = details.primaryVelocity ?? 0;
+          final current = _tabController.index;
+          final int next;
+          const thresholdVelocity = 900.0;
+          if (vx < -thresholdVelocity && current < _filters.length - 1) {
+            next = current + 1;
+          } else if (vx > thresholdVelocity && current > 0) {
+            next = current - 1;
+          } else {
+            return;
+          }
+          _tabController.animateTo(next);
+        },
+        child: TabBarView(
+          controller: _tabController,
+          physics: const NeverScrollableScrollPhysics(),
+          children: _filters
+              .map(
+                (filter) => _HistoryTabPage(
+                  key: ValueKey<String>(filter),
+                  filter: filter,
+                  allItems: items,
+                  matchesFilter: _matchesFilter,
+                  dateGroupLabel: _dateGroupLabel,
+                  buildLeading: _buildLeading,
+                  onTapItem: _handleTap,
+                ),
+              )
+              .toList(),
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryTabPage extends StatefulWidget {
+  final String filter;
+  final List<RecentlyPlayedItem> allItems;
+  final bool Function(RecentlyPlayedItem, String) matchesFilter;
+  final String Function(int) dateGroupLabel;
+  final Widget Function(BuildContext, AudioPlayerService, RecentlyPlayedItem)
+      buildLeading;
+  final Future<void> Function(
+    BuildContext,
+    AudioPlayerService,
+    RecentlyPlayedItem,
+  ) onTapItem;
+
+  const _HistoryTabPage({
+    super.key,
+    required this.filter,
+    required this.allItems,
+    required this.matchesFilter,
+    required this.dateGroupLabel,
+    required this.buildLeading,
+    required this.onTapItem,
+  });
+
+  @override
+  State<_HistoryTabPage> createState() => _HistoryTabPageState();
+}
+
+class _HistoryTabPageState extends State<_HistoryTabPage>
+    with AutomaticKeepAliveClientMixin {
+  late List<({String? header, RecentlyPlayedItem? item})> _rows;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildRows();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HistoryTabPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.allItems, widget.allItems) ||
+        oldWidget.allItems.length != widget.allItems.length ||
+        oldWidget.filter != widget.filter) {
+      _rebuildRows();
+    }
+  }
+
+  void _rebuildRows() {
+    final items = widget.allItems
+        .where((item) => widget.matchesFilter(item, widget.filter))
+        .toList();
+    final List<({String? header, RecentlyPlayedItem? item})> rows = [];
+    String? lastGroup;
+    for (final item in items) {
+      final group = widget.dateGroupLabel(item.timestamp);
+      if (group != lastGroup) {
+        rows.add((header: group, item: null));
+        lastGroup = group;
+      }
+      rows.add((header: null, item: item));
+    }
+    _rows = rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final scheme = Theme.of(context).colorScheme;
+    final audioService = context.read<AudioPlayerService>();
+
+    if (_rows.isEmpty) {
+      return Center(
+        child: Text(
+          'No recent listening history yet',
+          style: TextStyle(
+            color: scheme.onSurfaceVariant,
+            fontSize: 15,
+          ),
+        ),
+      );
+    }
+
+    return RepaintBoundary(
+      child: ListView.builder(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.paddingOf(context).bottom + 24,
+        ),
+        itemCount: _rows.length,
+        itemBuilder: (context, index) {
+          final row = _rows[index];
+          if (row.header != null) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+              child: Text(
+                row.header!,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                ),
+              ),
+            );
+          }
+          final item = row.item!;
+          final title = item.id == 'offline' ? 'Offline' : item.title;
+          final typeTag =
+              (item.type == 'artist' || item.id.startsWith('artist-'))
+                  ? 'Artist'
+                  : (item.type == 'radio'
+                      ? 'Radio'
+                      : (item.type == 'playlist' ? 'Playlist' : 'Song'));
+          final sub = item.subtitle.isNotEmpty
+              ? '${item.subtitle} • $typeTag'
+              : typeTag;
+
+          return InkWell(
+            onTap: () => widget.onTapItem(context, audioService, item),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  widget.buildLeading(context, audioService, item),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

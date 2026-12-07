@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'network_browser_page.dart';
 
 class PhotoSlideshowPage extends StatefulWidget {
@@ -118,7 +119,11 @@ class _PhotoSlideshowPageState extends State<PhotoSlideshowPage> {
                   ? CachedNetworkImage(
                       imageUrl: imageUrl,
                       fit: BoxFit.contain,
-                      placeholder: (context, url) => const CircularProgressIndicator(color: Colors.white30),
+                      placeholder: (context, url) => SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: ExpressiveLoadingIndicator(color: Colors.white30),
+                      ),
                       errorWidget: (context, url, error) => const Icon(Icons.broken_image_rounded, color: Colors.white30, size: 64),
                     )
                   : const Icon(Icons.image_rounded, color: Colors.white30, size: 64),

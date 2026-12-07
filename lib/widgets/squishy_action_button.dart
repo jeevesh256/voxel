@@ -21,6 +21,209 @@ class SquishyButtonParams {
   });
 }
 
+/// A layout widget containing multiple connected squishy buttons that interact
+/// physically: pressing any button expands it while squishing its neighbors
+/// and morphing adjacent corner radii in sync.
+class ExpressiveButtonGroup extends StatefulWidget {
+  final List<SquishyButtonParams> items;
+  final double height;
+  final int? selectedIndex;
+
+  const ExpressiveButtonGroup({
+    super.key,
+    required this.items,
+    this.height = 46.0,
+    this.selectedIndex,
+  });
+
+  @override
+  State<ExpressiveButtonGroup> createState() => _ExpressiveButtonGroupState();
+}
+
+class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup>
+    with TickerProviderStateMixin {
+  late List<AnimationController> _ctrls;
+  late List<bool> _downs;
+  late List<Offset> _downPositions;
+
+  @override
+  void initState() {
+    super.initState();
+    _initControllers(widget.items.length);
+  }
+
+  void _initControllers(int count) {
+    _ctrls = List.generate(
+      count,
+      (_) => AnimationController(
+        vsync: this,
+        lowerBound: -0.20,
+        upperBound: 1.20,
+      ),
+    );
+    _downs = List.filled(count, false);
+    _downPositions = List.filled(count, Offset.zero);
+  }
+
+  @override
+  void didUpdateWidget(covariant ExpressiveButtonGroup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.items.length != widget.items.length) {
+      for (final c in _ctrls) {
+        c.dispose();
+      }
+      _initControllers(widget.items.length);
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _ctrls) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _triggerHaptic(BuildContext context) {
+    try {
+      final settings = context.read<SettingsModel>();
+      if (settings.hapticsEnabled && settings.hapticsOnButtonTaps) {
+        HapticFeedback.lightImpact();
+      }
+    } catch (_) {
+      HapticFeedback.lightImpact();
+    }
+  }
+
+  void _springBack(AnimationController ctrl) {
+    const desc = SpringDescription(mass: 0.8, stiffness: 450.0, damping: 20.0);
+    ctrl.animateWith(SpringSimulation(desc, ctrl.value, 0.0, 0.0));
+  }
+
+  bool _isRouteDismissing(BuildContext context) {
+    final route = ModalRoute.of(context);
+    if (route == null) return false;
+    return !route.isCurrent ||
+        route.animation?.status == AnimationStatus.reverse;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+    return AnimatedBuilder(
+      animation: Listenable.merge(_ctrls),
+      builder: (context, _) {
+        final count = widget.items.length;
+        final t = List<double>.generate(
+          count,
+          (i) => _ctrls[i].value.clamp(0.0, 1.0),
+        );
+        final pillR = widget.height / 2;
+        const double innerBaseR = 5.0;
+
+        return Row(
+          children: List.generate(count, (i) {
+            final item = widget.items[i];
+            final isFirst = i == 0;
+            final isLast = i == count - 1;
+            final isSelected = widget.selectedIndex == i;
+
+            final leftNeighborT = i > 0 ? t[i - 1] : 0.0;
+            final rightNeighborT = i < count - 1 ? t[i + 1] : 0.0;
+            final selfT = t[i];
+
+            final flex = (1.0 +
+                    (selfT * 0.45) -
+                    (leftNeighborT * 0.18) -
+                    (rightNeighborT * 0.18))
+                .clamp(0.6, 1.6);
+
+            final leftSeamT = selfT > leftNeighborT ? selfT : leftNeighborT;
+            final rightSeamT = selfT > rightNeighborT ? selfT : rightNeighborT;
+
+            final double baseLeftR =
+                isFirst ? pillR : (isSelected ? pillR * 0.72 : innerBaseR);
+            final double baseRightR =
+                isLast ? pillR : (isSelected ? pillR * 0.72 : innerBaseR);
+
+            final leftR = isFirst
+                ? lerpDouble(pillR, 12.0, selfT)!
+                : lerpDouble(baseLeftR, 2.0, leftSeamT)!;
+            final rightR = isLast
+                ? lerpDouble(pillR, 12.0, selfT)!
+                : lerpDouble(baseRightR, 2.0, rightSeamT)!;
+
+            final br = BorderRadius.horizontal(
+              left: Radius.circular(leftR),
+              right: Radius.circular(rightR),
+            );
+
+            return Expanded(
+              flex: (flex * 1000).round(),
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: isFirst ? 0 : 1.0,
+                  right: isLast ? 0 : 1.0,
+                ),
+                child: Listener(
+                  onPointerDown: (e) {
+                    if (_isRouteDismissing(context)) return;
+                    _downs[i] = true;
+                    _downPositions[i] = e.position;
+                    _ctrls[i].animateTo(
+                      1.0,
+                      duration: const Duration(milliseconds: 90),
+                      curve: Curves.easeOutCubic,
+                    );
+                  },
+                  onPointerMove: (e) {
+                    if (_downs[i] &&
+                        (e.position - _downPositions[i]).distance > 12.0) {
+                      _downs[i] = false;
+                      _springBack(_ctrls[i]);
+                    }
+                  },
+                  onPointerUp: (_) {
+                    if (_downs[i]) {
+                      _downs[i] = false;
+                      _springBack(_ctrls[i]);
+                      _triggerHaptic(context);
+                      item.onTap?.call();
+                    }
+                  },
+                  onPointerCancel: (_) {
+                    if (_downs[i]) {
+                      _downs[i] = false;
+                      _springBack(_ctrls[i]);
+                    }
+                  },
+                  child: Container(
+                    height: widget.height,
+                    decoration: BoxDecoration(
+                      color: item.backgroundColor,
+                      borderRadius: br,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    alignment: Alignment.center,
+                    child: DefaultTextStyle.merge(
+                      style: TextStyle(
+                        color: item.foregroundColor,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                      ),
+                      child: item.label ?? const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      },
+    );
+  }
+}
+
 /// A layout widget containing two squishy action buttons that interact physically.
 /// When one button is pressed, it expands dynamically in width, and the neighbor
 /// button's adjacent corners morph in sync to create a unified fluid surface.
