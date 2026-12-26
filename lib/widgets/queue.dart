@@ -698,6 +698,7 @@ class _DraggableQueueSheetState extends State<DraggableQueueSheet> {
                           File(artPath),
                           height: 44,
                           width: 44,
+                          cacheWidth: 132,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => placeholder(
                             isNextUp
@@ -824,7 +825,7 @@ class _QueueListState extends State<QueueList> {
                     ? songs.indexWhere((song) => song.id == currentSong.id) 
                     : -1;
                   
-                  // Spotify-style dual queue system
+                  // Dual queue system
                   List<Song> nextUpSongs = [];
                   List<Song> laterSongs = [];
                   

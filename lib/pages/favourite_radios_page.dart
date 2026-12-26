@@ -253,6 +253,7 @@ class _FavouriteRadiosPageState extends State<FavouriteRadiosPage> {
                                       radio.artworkUrl,
                                       width: 48,
                                       height: 48,
+                                      cacheWidth: 144,
                                       fit: BoxFit.cover,
                                       errorBuilder: (_, __, ___) => Container(
                                         width: 48,

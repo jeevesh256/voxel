@@ -1328,7 +1328,11 @@ class _PlaylistPageState extends State<PlaylistPage> {
                               final shuffled = List<File>.from(songs)
                                 ..shuffle();
                               audioService.playFilteredPlaylist(
-                                  widget.playlistId, shuffled);
+                                widget.playlistId,
+                                shuffled,
+                                shuffled: true,
+                                unshuffledOrder: songs,
+                              );
                             },
                     ),
                   ),

@@ -143,7 +143,9 @@ class _HomePageState extends State<HomePage> {
                                 memCacheWidth: 200,
                                 memCacheHeight: 200,
                                 fit: BoxFit.cover,
-                                filterQuality: FilterQuality.medium,
+                                filterQuality: FilterQuality.low,
+                                fadeInDuration: Duration.zero,
+                                fadeOutDuration: Duration.zero,
                                  errorWidget: (_, __, ___) => Container(
                                   height: metrics.tileImageSize,
                                   width: metrics.tileImageSize,
@@ -309,6 +311,8 @@ class _HomePageState extends State<HomePage> {
                           memCacheWidth: 300,
                           memCacheHeight: 300,
                           filterQuality: FilterQuality.low,
+                          fadeInDuration: Duration.zero,
+                          fadeOutDuration: Duration.zero,
                           errorWidget: (_, __, ___) => Container(
                             height: metrics.tileImageSize,
                             width: metrics.tileImageSize,
@@ -945,6 +949,8 @@ class _HomePageState extends State<HomePage> {
                           memCacheWidth: 300,
                           memCacheHeight: 300,
                           filterQuality: FilterQuality.low,
+                          fadeInDuration: Duration.zero,
+                          fadeOutDuration: Duration.zero,
                           placeholder: (_, __) => Container(
                             height: metrics.tileImageSize,
                             width: metrics.tileImageSize,
@@ -1137,6 +1143,8 @@ class _HomePageState extends State<HomePage> {
             memCacheWidth: 200,
             memCacheHeight: 200,
             filterQuality: FilterQuality.low,
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
             fit: BoxFit.cover,
             errorWidget: (_, __, ___) => Container(
               width: size,

@@ -29,7 +29,7 @@ class PlaylistHandler extends ChangeNotifier {
   // Queue getters and methods
   List<Song> get queue => List.unmodifiable(_queue);
 
-  // Get the current queue - for Spotify-like behavior, this should match the playlist order
+  // Get the current queue - matches the playlist order
   List<Song> getEffectiveQueue(String? playlistId) {
     return queue; // The queue should always reflect the current playlist order
   }

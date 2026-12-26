@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:m3e_buttons/m3e_buttons.dart';
 import 'package:provider/provider.dart';
 import '../models/settings_model.dart';
+import '../services/debug_tracer.dart';
 
 class VoxelPlayPauseButton extends StatefulWidget {
   final bool isPlaying;
@@ -113,6 +114,8 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
 
   Timer? _longPressTimer;
   bool _showMorph = false;
+  Offset? _pointerDownPos;
+  bool _dragCancelled = false;
 
   double get _defaultProgress => widget.isCookieEnabled && widget.isPlaying ? 1.0 : 0.0;
 
@@ -127,6 +130,14 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
 
   void _onPointerDown(PointerDownEvent event) {
     _longPressTimer?.cancel();
+    _pointerDownPos = event.position;
+    _dragCancelled = false;
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'VoxelPlayPauseButton down pos=(${event.position.dx.toStringAsFixed(0)},${event.position.dy.toStringAsFixed(0)})',
+      );
+    }
     setState(() {
       _showMorph = false;
     });
@@ -145,6 +156,9 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
       setState(() {
         _showMorph = true;
       });
+      if (DebugTracer.instance.enabled) {
+        DebugTracer.instance.log('INPUT', 'VoxelPlayPauseButton morph triggered');
+      }
       // Start morphing smoothly to opposite shape
       final double morphTarget = defaultProg == 0.0 ? 1.0 : 0.0;
       const desc = SpringDescription(mass: 1.0, stiffness: 150.0, damping: 20.0);
@@ -157,12 +171,35 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
     });
   }
 
+  void _onPointerMove(PointerMoveEvent event) {
+    if (_pointerDownPos != null && !_dragCancelled) {
+      final dx = (event.position.dx - _pointerDownPos!.dx).abs();
+      final dy = (event.position.dy - _pointerDownPos!.dy).abs();
+      if (dx > 24.0 || dy > 24.0) {
+        _dragCancelled = true;
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'INPUT',
+            'VoxelPlayPauseButton cancelled dx=${dx.toStringAsFixed(1)} dy=${dy.toStringAsFixed(1)} showMorph=$_showMorph',
+          );
+        }
+      }
+    }
+  }
+
   void _onPointerUp(PointerUpEvent event) {
     _longPressTimer?.cancel();
     if (!mounted) return;
 
     final double defaultProg = _defaultProgress;
-    if (!_showMorph) {
+    final shouldFire = !_showMorph && !_dragCancelled;
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'VoxelPlayPauseButton up fired=$shouldFire showMorph=$_showMorph dragCancelled=$_dragCancelled',
+      );
+    }
+    if (shouldFire) {
       widget.onPressed();
     }
 
@@ -174,6 +211,9 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
   void _onPointerCancel(PointerCancelEvent event) {
     _longPressTimer?.cancel();
     if (!mounted) return;
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log('INPUT', 'VoxelPlayPauseButton pointer cancel');
+    }
     
     // Just restore to the default shape
     const desc = SpringDescription(mass: 1.0, stiffness: 180.0, damping: 22.0);
@@ -190,6 +230,7 @@ class _VoxelPlayPauseButtonState extends State<VoxelPlayPauseButton> with Ticker
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
       onPointerUp: _onPointerUp,
       onPointerCancel: _onPointerCancel,
       child: AnimatedBuilder(

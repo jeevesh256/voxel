@@ -340,12 +340,14 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
               flex: (currentLeftFlex * 1000).toInt().clamp(100, 10000),
               child: Listener(
                 onPointerDown: (event) {
+                  if (!mounted) return;
                   _triggerHaptic(context);
                   setState(() => _leftDown = true);
                   _leftDownPos = event.position;
                   _leftCtrl.animateTo(1.0, duration: const Duration(milliseconds: 90), curve: Curves.easeOutCubic);
                 },
                 onPointerUp: (event) {
+                  if (!mounted) return;
                   if (_leftDown) {
                     setState(() => _leftDown = false);
                     _springBack(_leftCtrl);
@@ -357,6 +359,7 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
                   }
                 },
                 onPointerCancel: (_) {
+                  if (!mounted) return;
                   setState(() => _leftDown = false);
                   _springBack(_leftCtrl);
                 },
@@ -388,12 +391,14 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
               flex: (currentRightFlex * 1000).toInt().clamp(100, 10000),
               child: Listener(
                 onPointerDown: (event) {
+                  if (!mounted) return;
                   _triggerHaptic(context);
                   setState(() => _rightDown = true);
                   _rightDownPos = event.position;
                   _rightCtrl.animateTo(1.0, duration: const Duration(milliseconds: 90), curve: Curves.easeOutCubic);
                 },
                 onPointerUp: (event) {
+                  if (!mounted) return;
                   if (_rightDown) {
                     setState(() => _rightDown = false);
                     _springBack(_rightCtrl);
@@ -405,6 +410,7 @@ class _ExpressiveButtonRowState extends State<ExpressiveButtonRow>
                   }
                 },
                 onPointerCancel: (_) {
+                  if (!mounted) return;
                   setState(() => _rightDown = false);
                   _springBack(_rightCtrl);
                 },

@@ -283,6 +283,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       child: hasCustomPhoto
                           ? Image.file(
                               File(_avatarPath!),
+                              cacheWidth: 300,
                               fit: BoxFit.cover,
                               errorBuilder: (_, __, ___) => Icon(
                                 UserProfilePrefs

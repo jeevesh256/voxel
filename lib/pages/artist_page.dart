@@ -237,6 +237,7 @@ class _ArtistPageState extends State<ArtistPage> {
       }
       return Image.file(
         File(passedArt),
+        cacheWidth: 600,
         fit: BoxFit.cover,
         errorBuilder: (_, __, ___) => _buildAlbumArtworkFallback(),
       );
@@ -259,6 +260,7 @@ class _ArtistPageState extends State<ArtistPage> {
     }
     return Image.file(
       File(url),
+      cacheWidth: 600,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => const SizedBox(),
     );
@@ -331,6 +333,7 @@ class _ArtistPageState extends State<ArtistPage> {
                           _cachedArtistImagePath!.isNotEmpty)
                         Image.file(
                           File(_cachedArtistImagePath!),
+                          cacheWidth: 600,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) =>
                               _buildHeroArtworkFallback(),
@@ -422,7 +425,7 @@ class _ArtistPageState extends State<ArtistPage> {
                 padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
                 child: Row(
                   children: [
-                    // Large circular play button (Spotify style)
+                    // Large circular play button
                     Container(
                       width: 56,
                       height: 56,
@@ -460,7 +463,12 @@ class _ArtistPageState extends State<ArtistPage> {
                         onPressed: () {
                           final shuffledSongs = List<File>.from(widget.songs)
                             ..shuffle();
-                          audioService.playFiles(shuffledSongs, artistName: widget.artistName);
+                          audioService.playFiles(
+                            shuffledSongs,
+                            artistName: widget.artistName,
+                            shuffled: true,
+                            unshuffledOrder: widget.songs,
+                          );
                         },
                       ),
                     ),
@@ -682,6 +690,7 @@ class _ArtistPageState extends State<ArtistPage> {
                                     )
                                   : Image.file(
                                       File(album.artworkUrl),
+                                      cacheWidth: 300,
                                       fit: BoxFit.cover,
                                       errorBuilder: (_, __, ___) => Container(
                                         color: Colors.grey[900],
@@ -973,6 +982,7 @@ class _ArtistPageState extends State<ArtistPage> {
                                 File(playlist.artworkPath!),
                                 width: 48,
                                 height: 48,
+                                cacheWidth: 144,
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, __, ___) =>
                                     playlist.artworkColor != null
@@ -1159,6 +1169,7 @@ class _ArtistPageState extends State<ArtistPage> {
                         File(song.albumArt),
                         width: 180,
                         height: 180,
+                        cacheWidth: 480,
                         fit: BoxFit.cover,
                       ),
                     ),

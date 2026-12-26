@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/settings_model.dart';
 import '../services/audio_service.dart';
+import '../services/debug_tracer.dart';
 import '../widgets/voxel_toast.dart';
 import '../services/audio_tag_writer.dart';
 import '../services/services.dart';
@@ -355,6 +357,41 @@ class SettingsPage extends StatelessWidget {
           _buildSectionDivider(),
           _buildSection(
             context,
+            'Diagnostics',
+            [
+              Builder(
+                builder: (context) {
+                  final settings = Provider.of<SettingsModel>(context);
+                  return SwitchListTile(
+                    title: const Text('Playback Debug Tracer'),
+                    subtitle: const Text(
+                      'Captures stalls, player errors, and slow frames in background',
+                    ),
+                    value: settings.debugTracerEnabled,
+                    onChanged: (value) {
+                      settings.setDebugTracerEnabled(value);
+                    },
+                  );
+                },
+              ),
+              ListTile(
+                title: const Text('View Debug Trace Logs'),
+                subtitle: const Text('Inspect, copy, or clear stored trace data'),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                onTap: () {
+                  showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    useRootNavigator: true,
+                    builder: (_) => const _DebugTraceViewerSheet(),
+                  );
+                },
+              ),
+            ],
+          ),
+          _buildSectionDivider(),
+          _buildSection(
+            context,
             'About',
             [
               const ListTile(
@@ -606,3 +643,158 @@ class VoxelConfirmationSheet extends StatelessWidget {
     );
   }
 }
+
+class _DebugTraceViewerSheet extends StatefulWidget {
+  const _DebugTraceViewerSheet();
+
+  @override
+  State<_DebugTraceViewerSheet> createState() => _DebugTraceViewerSheetState();
+}
+
+class _DebugTraceViewerSheetState extends State<_DebugTraceViewerSheet> {
+  String _logs = '';
+  String _filePath = '';
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final path = await DebugTracer.instance.getLogFilePath();
+    final logs = await DebugTracer.instance.readAllLogs();
+    if (!mounted) return;
+    setState(() {
+      _filePath = path;
+      _logs = logs;
+      _loading = false;
+    });
+  }
+
+  Future<void> _copyAll() async {
+    if (_logs.isEmpty) {
+      VoxelToast.show(context, 'No trace logs to copy');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: _logs));
+    if (!mounted) return;
+    VoxelToast.show(context, 'Copied debug trace logs');
+  }
+
+  Future<void> _clear() async {
+    await DebugTracer.instance.clearLogs();
+    await _load();
+    if (!mounted) return;
+    VoxelToast.show(context, 'Cleared debug trace logs');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.82,
+      padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPadding + 16),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Playback Debug Trace',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh',
+                onPressed: _load,
+                icon: const Icon(Icons.refresh),
+              ),
+              IconButton(
+                tooltip: 'Copy all',
+                onPressed: _copyAll,
+                icon: const Icon(Icons.copy_all),
+              ),
+              IconButton(
+                tooltip: 'Clear logs',
+                onPressed: _clear,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ),
+          if (_filePath.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              _filePath,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+          const SizedBox(height: 12),
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _logs.isEmpty
+                      ? Center(
+                          child: Text(
+                            DebugTracer.instance.enabled
+                                ? 'No events captured yet. Play or skip tracks to record.'
+                                : 'Debug Tracer is OFF. Enable it in Settings to record.',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        )
+                      : SingleChildScrollView(
+                          reverse: true,
+                          child: SelectableText(
+                            _logs,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+

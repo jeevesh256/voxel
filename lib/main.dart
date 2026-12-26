@@ -39,6 +39,10 @@ void main() async {
   // Ensure Flutter bindings are initialized
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Cap decoded image bitmap cache to keep RAM low on budget devices.
+  PaintingBinding.instance.imageCache.maximumSize = 150;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 35 << 20;
+
   // Create initializer widget to handle setup
   runApp(const MyInitializer());
 }
@@ -109,6 +113,8 @@ class _MyInitializerState extends State<MyInitializer> {
   Widget build(BuildContext context) {
     if (_error != null) {
       return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark(useMaterial3: true),
         home: Scaffold(
           body: Center(
             child: Padding(
@@ -136,6 +142,8 @@ class _MyInitializerState extends State<MyInitializer> {
 
     if (_isLoading || _audioService == null || _playlistHandler == null) {
       return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark(useMaterial3: true),
         home: Scaffold(
           body: Center(
             child: SizedBox(

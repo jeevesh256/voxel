@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/song_metadata_cache.dart';
 import '../services/webdav_service.dart';
 import '../services/jellyfin_service.dart';
+import '../services/debug_tracer.dart';
 
 class SettingsModel extends ChangeNotifier {
   /// Clear all app caches: station, genre, and song metadata
@@ -47,6 +48,7 @@ class SettingsModel extends ChangeNotifier {
   static const String _kWebdavServersKey = 'webdav_servers';
   static const String _kJellyfinServersKey = 'jellyfin_servers';
   static const String _kPinnedFoldersKey = 'pinned_network_folders';
+  static const String _kDebugTracerEnabledKey = 'debug_tracer_enabled';
 
   static const List<String> defaultSourcePaths = [
     '/storage/emulated/0/Music',
@@ -77,6 +79,7 @@ class SettingsModel extends ChangeNotifier {
   List<WebdavServerConfig> _webdavServers = [];
   List<JellyfinServerConfig> _jellyfinServers = [];
   List<PinnedNetworkFolder> _pinnedFolders = [];
+  bool _debugTracerEnabled = false;
 
   SettingsModel() {
     _loadSettings();
@@ -97,6 +100,7 @@ class SettingsModel extends ChangeNotifier {
   List<WebdavServerConfig> get webdavServers => List.unmodifiable(_webdavServers);
   List<JellyfinServerConfig> get jellyfinServers => List.unmodifiable(_jellyfinServers);
   List<PinnedNetworkFolder> get pinnedFolders => List.unmodifiable(_pinnedFolders);
+  bool get debugTracerEnabled => _debugTracerEnabled;
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -110,6 +114,8 @@ class SettingsModel extends ChangeNotifier {
     _cookiePlayPauseEnabled = prefs.getBool(_kCookiePlayPauseEnabledKey) ?? false;
     _hideNavBarPillWhenActive = prefs.getBool(_kHideNavBarPillWhenActiveKey) ?? false;
     _dynamicThemeFromSong = prefs.getBool(_kDynamicThemeFromSongKey) ?? false;
+    _debugTracerEnabled = prefs.getBool(_kDebugTracerEnabledKey) ?? false;
+    DebugTracer.instance.setEnabled(_debugTracerEnabled);
     final accentVal = prefs.getInt(_kAccentColorKey);
     if (accentVal != null) {
       _accentColor = Color(accentVal);
@@ -216,6 +222,13 @@ class SettingsModel extends ChangeNotifier {
   void setDynamicThemeFromSong(bool value) {
     _dynamicThemeFromSong = value;
     _saveBool(_kDynamicThemeFromSongKey, value);
+    notifyListeners();
+  }
+
+  void setDebugTracerEnabled(bool value) {
+    _debugTracerEnabled = value;
+    _saveBool(_kDebugTracerEnabledKey, value);
+    DebugTracer.instance.setEnabled(value);
     notifyListeners();
   }
 

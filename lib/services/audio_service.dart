@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
@@ -17,6 +18,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'dart:convert';
 import 'song_metadata_cache.dart';
 import 'storage_service.dart';
+import 'debug_tracer.dart';
 import 'package:path_provider/path_provider.dart';
 
 
@@ -50,14 +52,14 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   final AudioPlayer _player = AudioPlayer(
     audioLoadConfiguration: const AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
-        minBufferDuration: Duration(seconds: 30),
-        maxBufferDuration: Duration(seconds: 60),
-        bufferForPlaybackDuration: Duration(milliseconds: 2500),
-        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 5),
+        minBufferDuration: Duration(seconds: 60),
+        maxBufferDuration: Duration(seconds: 120),
+        bufferForPlaybackDuration: Duration(milliseconds: 500),
+        bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 1000),
+        prioritizeTimeOverSizeThresholds: true,
       ),
     ),
   );
-  final Map<String, bool> _artExistsCache = {};
   final Map<String, List<File>> _playlists = {
     'liked': [],
     'offline': [],
@@ -114,9 +116,24 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   /// never regresses to Duration.zero or null during queue modifications.
   Stream<Duration> get stableDurationStream => _durationSubject.stream;
   
-  // Spotify-style dual queue system
+  // Dual queue system
   final List<Song> _nextUpQueue = []; // Manually added songs (higher priority)
   bool _isCustomShuffling = false; // Our custom shuffle state
+  List<String> _unshuffledTrackIds = [];
+  int? _pendingSkipTargetIndex;
+  DateTime? _pendingSkipTimestamp;
+  Timer? _notifyDebounceTimer;
+  Timer? _registerPlayTimer;
+  Timer? _passiveTraceTimer;
+  Duration? _traceLastPos;
+  int? _traceLastIdx;
+
+  void _scheduleNotifyListeners([Duration delay = const Duration(milliseconds: 250)]) {
+    _notifyDebounceTimer?.cancel();
+    _notifyDebounceTimer = Timer(delay, () {
+      notifyListeners();
+    });
+  }
   
   // Getters for queue system
   List<Song> get nextUpQueue => List.unmodifiable(_nextUpQueue);
@@ -163,20 +180,26 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         // Reset position so we don't carry over stale lastPos from previous track
         lastPos = Duration.zero;
 
-        // Log individual song item if playing a song track
+        // Log individual song item if playing a song track (debounced so rapid
+        // skipping doesn't JSON-flush SharedPreferences or rebuild listeners
+        // for intermediate songs).
         final media = _player.sequence != null && index < _player.sequence!.length
             ? _player.sequence![index].tag as MediaItem?
             : null;
         if (media != null && _currentRadioStation == null) {
-          String artString = '';
-          if (media.artUri != null) {
-            artString = media.artUri!.scheme == 'file' ? media.artUri!.toFilePath() : media.artUri!.toString();
-          }
-          // Use _registerSongPlay so we never clobber accumulated durationSeconds
-          _registerSongPlay(media.id, media.title, media.artist ?? '', artString);
+          _registerPlayTimer?.cancel();
+          _registerPlayTimer = Timer(const Duration(milliseconds: 350), () {
+            String artString = '';
+            if (media.artUri != null) {
+              artString = media.artUri!.scheme == 'file'
+                  ? media.artUri!.toFilePath()
+                  : media.artUri!.toString();
+            }
+            _registerSongPlay(media.id, media.title, media.artist ?? '', artString);
+          });
         }
 
-        notifyListeners();
+        _scheduleNotifyListeners();
       }
     });
 
@@ -274,31 +297,62 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       }
     });
 
-    _player.playerStateStream
-        .distinct((a, b) =>
-            a.playing == b.playing && a.processingState == b.processingState)
-        .listen((state) {
+    bool? lastPlaying;
+    ProcessingState? lastTerminalState;
+    _player.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.idle && !state.playing) {
         if (_currentRadioStation != null) {
           _currentRadioStation = null;
           _currentMedia = null;
-          _updateCurrentMediaSubject();
+          _updateCurrentMediaSubject(force: true);
         }
       }
-      if (!state.playing && _recentlyPlayedDirty) {
-        _flushRecentlyPlayed();
+
+      if (DebugTracer.instance.enabled) {
+        DebugTracer.instance.log(
+          'PLAYER',
+          'state=${state.processingState.name} playing=${state.playing} idx=${_player.currentIndex} pos=${_player.position.inMilliseconds}ms dur=${_player.duration?.inMilliseconds ?? 0}ms track="${currentTrack?.title ?? "none"}"',
+        );
+        if (state.playing && _currentRadioStation == null) {
+          _passiveTraceTimer ??= _startPassiveStallTrace();
+        } else {
+          _passiveTraceTimer?.cancel();
+          _passiveTraceTimer = null;
+        }
+      } else {
+        _passiveTraceTimer?.cancel();
+        _passiveTraceTimer = null;
       }
-      notifyListeners();
+
+      final terminalState = (state.processingState == ProcessingState.idle ||
+              state.processingState == ProcessingState.completed)
+          ? state.processingState
+          : null;
+      if (lastPlaying != state.playing || lastTerminalState != terminalState) {
+        lastPlaying = state.playing;
+        lastTerminalState = terminalState;
+        notifyListeners();
+      }
     });
 
     _player.playbackEventStream.listen(
       (_) {},
       onError: (Object e, StackTrace st) {
         debugPrint('Playback stream error caught: $e');
+        DebugTracer.instance.log(
+          'ERROR',
+          'playbackEventStream error="$e" idx=${_player.currentIndex} track="${currentTrack?.title ?? "none"}"',
+        );
+        if (_currentRadioStation == null && _player.hasNext) {
+          _player.seekToNext().then((_) {
+            if (!_player.playing) unawaited(_player.play());
+          }).catchError((_) {});
+          return;
+        }
         _currentRadioStation = null;
         _currentMedia = null;
         _player.stop();
-        _updateCurrentMediaSubject();
+        _updateCurrentMediaSubject(force: true);
         notifyListeners();
       },
     );
@@ -338,9 +392,31 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _player.durationStream.listen((_) => _updateCurrentMediaSubject());
   }
 
-  void _updateCurrentMediaSubject() {
+  Timer _startPassiveStallTrace() {
+    _traceLastPos = _player.position;
+    _traceLastIdx = _player.currentIndex;
+    return Timer.periodic(const Duration(milliseconds: 1800), (timer) {
+      if (!DebugTracer.instance.enabled || !_player.playing) {
+        timer.cancel();
+        _passiveTraceTimer = null;
+        return;
+      }
+      final curPos = _player.position;
+      final curIdx = _player.currentIndex;
+      if (curIdx == _traceLastIdx && curPos == _traceLastPos) {
+        DebugTracer.instance.log(
+          'STALL',
+          'position frozen at ${curPos.inMilliseconds}ms idx=$curIdx state=${_player.processingState.name} track="${currentTrack?.title ?? "none"}"',
+        );
+      }
+      _traceLastPos = curPos;
+      _traceLastIdx = curIdx;
+    });
+  }
+
+  void _updateCurrentMediaSubject({bool force = false}) {
     final track = currentTrack;
-    if (_currentMediaSubject.value != track) {
+    if (force || _currentMediaSubject.value != track) {
       _currentMediaSubject.add(track);
     }
   }
@@ -371,8 +447,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _recentlyPlayedDirty = true;
     final now = DateTime.now();
     if (_prefs == null) return; // not yet initialized — dirty flag ensures flush after init
-    if (_lastSaveTime != null && now.difference(_lastSaveTime!).inSeconds < 30) {
-      return; // throttle: skip if we saved within the last 30 seconds
+    if (_lastSaveTime != null && now.difference(_lastSaveTime!).inSeconds < 10) {
+      return; // throttle: skip if we saved within the last 10 seconds
     }
     await _flushRecentlyPlayed();
   }
@@ -381,9 +457,6 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   /// Call this on significant events (play count change, track start, app pause).
   Future<void> _flushRecentlyPlayed() async {
     if (_prefs == null) return;
-    if (_recentlyPlayedItems.length > 100) {
-      _recentlyPlayedItems.removeRange(100, _recentlyPlayedItems.length);
-    }
     final encoded = _recentlyPlayedItems.map((item) => jsonEncode(item.toJson())).toList();
     await _prefs!.setStringList(_recentlyPlayedKey, encoded);
     _recentlyPlayedDirty = false;
@@ -420,6 +493,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     return allPlaylistEntries;
   }
 
+  int get activeQueueIndex => _player.currentIndex ?? 0;
+
   // Get current track metadata
   MediaItem? get currentTrack {
     final sequence = player.sequence;
@@ -444,51 +519,57 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       return _currentMedia;
     }
 
-    final item = sequence[currentIndex].tag as MediaItem?;
-    if (item != null) {
-      // Cross-reference with metadata cache for any edited tags
-      final cached = _metadataCache.getMetadata(item.id);
-      var displayItem = item;
-      if (cached != null) {
-        final cachedTitle = cached['title'] as String?;
-        final cachedArtist = cached['artist'] as String?;
-        final cachedAlbum = cached['album'] as String?;
-        final cachedAlbumArt = cached['albumArt'] as String?;
+    return trackAtIndex(currentIndex) ?? _currentMedia;
+  }
 
-        Uri? artUri;
-        if (cachedAlbumArt != null && cachedAlbumArt.isNotEmpty) {
-          if (cachedAlbumArt.startsWith('http://') || cachedAlbumArt.startsWith('https://')) {
-            artUri = Uri.parse(cachedAlbumArt);
-          } else {
-            final exists = _artExistsCache.putIfAbsent(
-              cachedAlbumArt,
-              () => File(cachedAlbumArt).existsSync(),
-            );
-            if (exists) {
-              artUri = Uri.file(cachedAlbumArt);
-            }
+  /// Resolve the metadata-cache-enriched [MediaItem] at [index] in the active
+  /// player sequence so UI artwork, titles, and audio share one source of truth.
+  MediaItem? trackAtIndex(int index) {
+    final sequence = player.sequence;
+    if (sequence == null || index < 0 || index >= sequence.length) {
+      return null;
+    }
+    final item = sequence[index].tag as MediaItem?;
+    if (item == null) return null;
+
+    // Cross-reference with metadata cache for any edited tags
+    final cached = _metadataCache.getMetadata(item.id);
+    var displayItem = item;
+    if (cached != null) {
+      final cachedTitle = cached['title'] as String?;
+      final cachedArtist = cached['artist'] as String?;
+      final cachedAlbum = cached['album'] as String?;
+      final cachedAlbumArt = cached['albumArt'] as String?;
+
+      Uri? artUri;
+      if (cachedAlbumArt != null && cachedAlbumArt.isNotEmpty) {
+        if (cachedAlbumArt.startsWith('http://') || cachedAlbumArt.startsWith('https://')) {
+          artUri = Uri.parse(cachedAlbumArt);
+        } else {
+          final artFile = File(cachedAlbumArt);
+          if (artFile.existsSync()) {
+            artUri = Uri.file(cachedAlbumArt);
           }
         }
-        displayItem = item.copyWith(
-          title: cachedTitle ?? item.title,
-          artist: cachedArtist ?? item.artist,
-          album: (cachedAlbum != null && cachedAlbum.isNotEmpty) ? cachedAlbum : item.album,
-          artUri: artUri ?? item.artUri,
-        );
       }
+      displayItem = item.copyWith(
+        title: cachedTitle ?? item.title,
+        artist: cachedArtist ?? item.artist,
+        album: (cachedAlbum != null && cachedAlbum.isNotEmpty) ? cachedAlbum : item.album,
+        artUri: artUri ?? item.artUri,
+      );
+    }
 
-      // If the duration is missing, zero, or exactly equal to the 3-minute fallback (180,000ms),
-      // override it with the actual loaded player duration.
+    // Only apply player.duration when [index] is the actually loaded track.
+    if (index == player.currentIndex) {
       final itemDurationMs = displayItem.duration?.inMilliseconds ?? 0;
       final needsOverride = itemDurationMs == 0 || itemDurationMs == 180000;
       final activeDuration = needsOverride ? (player.duration ?? displayItem.duration) : (displayItem.duration ?? player.duration);
-      
       if (activeDuration != null && activeDuration != Duration.zero) {
         return displayItem.copyWith(duration: activeDuration);
       }
-      return displayItem;
     }
-    return item ?? _currentMedia;
+    return displayItem;
   }
 
   // Check if current track is liked
@@ -519,13 +600,24 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           .where((file) => !_hiddenTracks.contains(file.path))
           .toList();
       
-      // Sort files by modification time (recently added first)
+      // Pre-fetch modification times asynchronously once per file instead of
+      // calling statSync() O(N log N) times inside List.sort on the UI thread.
+      final modifiedTimes = <String, DateTime>{};
+      await Future.wait(
+        files.map((file) async {
+          try {
+            final stat = await file.stat();
+            modifiedTimes[file.path] = stat.modified;
+          } catch (_) {
+            modifiedTimes[file.path] = DateTime.fromMillisecondsSinceEpoch(0);
+          }
+        }),
+      );
       files.sort((a, b) {
-        try {
-          return b.statSync().modified.compareTo(a.statSync().modified);
-        } catch (e) {
-          return 0;
-        }
+        final modA = modifiedTimes[a.path];
+        final modB = modifiedTimes[b.path];
+        if (modA == null || modB == null) return 0;
+        return modB.compareTo(modA);
       });
       
       _playlists['offline'] = files;
@@ -717,13 +809,12 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   void _setupPlayerListeners() {
     _player.playbackEventStream.listen((event) {
       if (event.processingState == ProcessingState.completed) {
-        // Only pause+seek when the entire queue is done (last item).
-        // For network streams, just_audio may briefly fire 'completed' while
-        // buffering the next track — guard against that by checking the index.
+        // Only pause+seek when the entire queue is done (last item) and
+        // loop mode is off.
         final index = _player.currentIndex ?? 0;
         final length = _player.sequence?.length ?? 1;
         final isLastTrack = (index >= length - 1);
-        if (isLastTrack) {
+        if (isLastTrack && _player.loopMode == LoopMode.off) {
           _player.pause();
           _player.seek(Duration.zero, index: 0);
         }
@@ -734,14 +825,14 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       if (state?.currentSource?.tag != null) {
         final tag = state!.currentSource!.tag as MediaItem;
         _currentMedia = tag;
-        _currentMediaSubject.add(tag);
+        _updateCurrentMediaSubject();
 
         // Only clear _currentRadioStation if the album is not 'Radio'
         if (_currentMedia?.album != 'Radio') {
           _currentRadioStation = null;
         }
         _cleanupPlayedNextUpSongs();
-        notifyListeners();
+        _scheduleNotifyListeners();
       }
     });
   }
@@ -758,6 +849,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     try {
       // Clear radio station when playing a song
       _currentRadioStation = null;
+      _isCustomShuffling = false;
       
       final name = file.path.split('/').last;
       final title = name.replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac)$'), '');
@@ -775,8 +867,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       await _player.setAudioSource(audioSource, initialPosition: Duration.zero);
       // Wait for duration to be loaded
       await _player.load();
-      await _player.play();
       notifyListeners();
+      unawaited(_player.play());
     } catch (e) {
       debugPrint('Error playing file: $e');
     }
@@ -937,6 +1029,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   Future<void> playPlaylistShuffled(String playlistId) async {
     final songs = _playlists[playlistId];
     if (songs == null || songs.isEmpty) return;
+    _unshuffledTrackIds = songs.map((f) => f.path).toList();
     final shuffledSongs = List<File>.from(songs)..shuffle();
     await _playPlaylistFiles(playlistId, shuffledSongs, shuffled: true);
   }
@@ -951,6 +1044,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _currentArtistName = null;
     _currentPlaylistId = playlistId;
     _isCustomShuffling = shuffled;
+    if (!shuffled) {
+      _unshuffledTrackIds = songs.map((f) => f.path).toList();
+    }
 
     try {
       final songsList =
@@ -982,20 +1078,33 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       notifyListeners();
       await _player.setAudioSource(_playlist,
           initialIndex: 0, initialPosition: Duration.zero);
-      await _player.play();
       addRecentlyPlayedPlaylist(playlistId);
+      notifyListeners();
+      unawaited(_player.play());
     } catch (e) {
       debugPrint('Error playing playlist: $e');
     }
   }
 
-  Future<void> playFilteredPlaylist(String playlistId, List<File> filteredSongs, {int initialIndex = 0}) async {
+  Future<void> playFilteredPlaylist(
+    String playlistId,
+    List<File> filteredSongs, {
+    int initialIndex = 0,
+    bool shuffled = false,
+    List<File>? unshuffledOrder,
+  }) async {
     if (filteredSongs.isEmpty) return;
     
     try {
       // Clear radio station when playing a playlist
       _currentRadioStation = null;
       _currentPlaylistId = playlistId;
+      _isCustomShuffling = shuffled;
+      if (unshuffledOrder != null) {
+        _unshuffledTrackIds = unshuffledOrder.map((f) => f.path).toList();
+      } else if (!shuffled) {
+        _unshuffledTrackIds = filteredSongs.map((f) => f.path).toList();
+      }
 
       final songsList = filteredSongs.map((f) => _metadataCache.createSongFromFile(f)).toList();
       _playlistHandler.updateQueue(songsList, playlistContext: playlistId);
@@ -1022,20 +1131,31 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       // Ensure shuffle is disabled when playing playlist in order
       await _player.setShuffleModeEnabled(false);
       await _player.setAudioSource(_playlist, initialIndex: initialIndex, initialPosition: Duration.zero);
-      await _player.play();
       addRecentlyPlayedPlaylist(playlistId);
       notifyListeners();
+      unawaited(_player.play());
     } catch (e) {
       debugPrint('Error playing filtered playlist: $e');
     }
   }
 
-  Future<void> playFiles(List<File> files, {String? artistName}) async {
+  Future<void> playFiles(
+    List<File> files, {
+    String? artistName,
+    bool shuffled = false,
+    List<File>? unshuffledOrder,
+  }) async {
     if (files.isEmpty) return;
     try {
       // Clear radio station when playing files
       _currentRadioStation = null;
       _currentArtistName = artistName;
+      _isCustomShuffling = shuffled;
+      if (unshuffledOrder != null) {
+        _unshuffledTrackIds = unshuffledOrder.map((f) => f.path).toList();
+      } else if (!shuffled) {
+        _unshuffledTrackIds = files.map((f) => f.path).toList();
+      }
       if (artistName != null) {
         _currentPlaylistId = 'artist-$artistName';
         addRecentlyPlayedPlaylist(_currentPlaylistId!, songCount: files.length, titleOverride: artistName);
@@ -1093,12 +1213,64 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
   }
 
+  Future<void> skipToNext() {
+    DebugTracer.instance.log('SKIP', 'skipToNext from idx=${_player.currentIndex}');
+    return _player.seekToNext();
+  }
+
+  Future<void> skipToPrevious() async {
+    DebugTracer.instance.log(
+      'SKIP',
+      'skipToPrevious from idx=${_player.currentIndex} pos=${_player.position.inMilliseconds}ms',
+    );
+    if (_player.position.inSeconds > 3 || !_player.hasPrevious) {
+      await _player.seek(Duration.zero);
+    } else {
+      await _player.seekToPrevious();
+    }
+  }
+
+  Future<void> skipBy(int offset) async {
+    final seq = _player.sequence;
+    if (seq == null || seq.isEmpty || offset == 0) return;
+    final len = seq.length;
+    final loopMode = _player.loopMode;
+    if (loopMode == LoopMode.one) {
+      DebugTracer.instance.log('SKIP', 'skipBy($offset) loopOne -> restart');
+      await _player.seek(Duration.zero);
+      return;
+    }
+
+    final now = DateTime.now();
+    final hasRecentPending = _pendingSkipTargetIndex != null &&
+        _pendingSkipTimestamp != null &&
+        now.difference(_pendingSkipTimestamp!).inMilliseconds < 600;
+    final baseIndex = hasRecentPending
+        ? _pendingSkipTargetIndex!
+        : (_player.currentIndex ?? 0);
+
+    int target = baseIndex + offset;
+    if (loopMode == LoopMode.all) {
+      target = (target % len + len) % len;
+    } else {
+      target = target.clamp(0, len - 1);
+    }
+
+    _pendingSkipTargetIndex = target;
+    _pendingSkipTimestamp = now;
+    DebugTracer.instance.log(
+      'SKIP',
+      'skipBy($offset) base=$baseIndex -> target=$target',
+    );
+    await _player.seek(Duration.zero, index: target);
+  }
+
   Future<void> playQueueItem(int index) async {
     try {
       if (index >= 0 && index < _playlist.length) {
         await _player.seek(Duration.zero, index: index);
         if (!_player.playing) {
-          await _player.play();
+          unawaited(_player.play());
         }
       }
     } catch (e) {
@@ -1125,6 +1297,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
 
     final currentSessionId = ++_playSessionId;
+    _isCustomShuffling = false;
+    _unshuffledTrackIds = playlistFiles.map((f) => f.path).toList();
     try {
       // Cleanly stop and reset player to terminate any pending operations
       await _player.stop();
@@ -1181,10 +1355,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       await _player.setAudioSource(_playlist, initialIndex: selectedIndex, initialPosition: Duration.zero);
       if (_playSessionId != currentSessionId) return;
 
-      await _player.play();
-      if (_playSessionId != currentSessionId) return;
-
       notifyListeners();
+      unawaited(_player.play());
     } catch (e) {
       if (_playSessionId == currentSessionId) {
         debugPrint('Error playing file in context: $e');
@@ -1205,6 +1377,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
  
     final currentSessionId = ++_playSessionId;
+    _isCustomShuffling = false;
+    _unshuffledTrackIds = playlistFiles.map((f) => f.path).toList();
     try {
       // Cleanly stop and reset player to terminate any pending operations
       await _player.stop();
@@ -1246,10 +1420,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       await _player.setAudioSource(_playlist, initialIndex: selectedIndex, initialPosition: Duration.zero);
       if (_playSessionId != currentSessionId) return;
 
-      await _player.play();
-      if (_playSessionId != currentSessionId) return;
-
       notifyListeners();
+      unawaited(_player.play());
     } catch (e) {
       if (_playSessionId == currentSessionId) {
         debugPrint('Error playing file in context: $e');
@@ -1662,7 +1834,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   Future<void> toggleShuffle() async {
     try {
       _isCustomShuffling = !_isCustomShuffling;
-      
+      notifyListeners();
+
       // Ensure native shuffle is off since we'll physically shuffle the sequence
       await _player.setShuffleModeEnabled(false);
 
@@ -1670,20 +1843,97 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       final currentIndex = _player.currentIndex ?? 0;
 
       if (_isCustomShuffling && sequence.length > 2) {
+        if (_unshuffledTrackIds.isEmpty) {
+          _unshuffledTrackIds = sequence
+              .map((s) => (s.tag as MediaItem?)?.id ?? '')
+              .where((id) => id.isNotEmpty)
+              .toList();
+        }
         // Physical shuffle: randomly rearrange all songs AFTER the current playing song
         final random = math.Random();
-        
-        // Start from end, swap each item with a random item between currentIndex+1 and i
-        // Instead of true Fisher-Yates, we use move() to shuffle in place
         final itemsToShuffle = sequence.length - (currentIndex + 1);
         if (itemsToShuffle > 1) {
-          // A simple physical shuffle by moving items to random indices in the remaining list
           for (int i = 0; i < itemsToShuffle; i++) {
             final sourceIdx = currentIndex + 1 + i;
             final destIdx = currentIndex + 1 + random.nextInt(itemsToShuffle);
             if (sourceIdx != destIdx) {
               await _playlist.move(sourceIdx, destIdx);
             }
+          }
+        }
+      } else if (!_isCustomShuffling &&
+          _unshuffledTrackIds.isNotEmpty &&
+          sequence.length > 1) {
+        // Restore full playlist order across the entire queue (before & after
+        // the current track) while keeping manual "Next Up" items right after
+        // the current track.
+        final currentItemId =
+            (sequence[currentIndex].tag as MediaItem?)?.id ?? '';
+        final currentOrigPos = _unshuffledTrackIds.indexOf(currentItemId);
+        final origLen = _unshuffledTrackIds.length;
+
+        final manualNextUpIds = <String>[];
+        final beforeItems = <(int rank, String id)>[];
+        final afterItems = <(int rank, String id)>[];
+
+        for (int i = 0; i < sequence.length; i++) {
+          if (i == currentIndex) continue;
+          final tag = sequence[i].tag as MediaItem?;
+          final id = tag?.id ?? '';
+          if (tag?.album == 'Next Up') {
+            manualNextUpIds.add(id);
+            continue;
+          }
+          final rawPos = _unshuffledTrackIds.indexOf(id);
+          if (rawPos == -1) {
+            afterItems.add((origLen + i, id));
+          } else if (currentOrigPos != -1 && rawPos < currentOrigPos) {
+            beforeItems.add((rawPos, id));
+          } else {
+            afterItems.add((rawPos, id));
+          }
+        }
+
+        beforeItems.sort((a, b) => a.$1.compareTo(b.$1));
+        afterItems.sort((a, b) => a.$1.compareTo(b.$1));
+
+        final desiredBefore = [for (final item in beforeItems) item.$2];
+        final desiredAfter = [
+          ...manualNextUpIds,
+          for (final item in afterItems) item.$2,
+        ];
+
+        // 1. Place all tracks that belong before the current track at 0..B-1.
+        for (int targetPos = 0; targetPos < desiredBefore.length; targetPos++) {
+          final targetId = desiredBefore[targetPos];
+          final liveSeq = _playlist.sequence;
+          int foundIdx = -1;
+          for (int j = targetPos; j < liveSeq.length; j++) {
+            if (((liveSeq[j].tag as MediaItem?)?.id ?? '') == targetId) {
+              foundIdx = j;
+              break;
+            }
+          }
+          if (foundIdx != -1 && foundIdx != targetPos) {
+            await _playlist.move(foundIdx, targetPos);
+          }
+        }
+
+        // 2. Current track is now at index desiredBefore.length; place after items.
+        final afterStart = desiredBefore.length + 1;
+        for (int offset = 0; offset < desiredAfter.length; offset++) {
+          final targetId = desiredAfter[offset];
+          final targetPos = afterStart + offset;
+          final liveSeq = _playlist.sequence;
+          int foundIdx = -1;
+          for (int j = targetPos; j < liveSeq.length; j++) {
+            if (((liveSeq[j].tag as MediaItem?)?.id ?? '') == targetId) {
+              foundIdx = j;
+              break;
+            }
+          }
+          if (foundIdx != -1 && foundIdx != targetPos) {
+            await _playlist.move(foundIdx, targetPos);
           }
         }
       }
@@ -1752,6 +2002,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
       _currentRadioStation = station;
       _currentPlaylistId = null;
+      _isCustomShuffling = false;
       _currentMedia = _buildRadioMediaItem(station);
       
       // Track recently played radio station
@@ -1782,11 +2033,11 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         _currentRadioStation = null;
         _currentMedia = null;
         await _player.stop();
-        _updateCurrentMediaSubject();
+        _updateCurrentMediaSubject(force: true);
         notifyListeners();
         return;
       }
-      _updateCurrentMediaSubject();
+      _updateCurrentMediaSubject(force: true);
       try {
         await _player.play();
       } catch (e) {
@@ -1795,11 +2046,11 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         _currentRadioStation = null;
         _currentMedia = null;
         await _player.stop();
-        _updateCurrentMediaSubject();
+        _updateCurrentMediaSubject(force: true);
         notifyListeners();
         return;
       }
-      _updateCurrentMediaSubject();
+      _updateCurrentMediaSubject(force: true);
       notifyListeners();
     } catch (e) {
       debugPrint('Error playing radio: $e');
@@ -2049,7 +2300,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
       // Explicitly update the cached media reference from currentTrack
       _currentMedia = currentTrack;
-      _updateCurrentMediaSubject();
+      _updateCurrentMediaSubject(force: true);
       notifyListeners();
     } catch (e) {
       debugPrint('Error refreshing metadata: $e');
@@ -2088,8 +2339,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     if (_recentlyPlayedItems.length > 50) {
       _recentlyPlayedItems.removeLast();
     }
-    _flushRecentlyPlayed();
-    notifyListeners();
+    _saveRecentlyPlayed();
+    _scheduleNotifyListeners();
   }
   /// Used by currentIndexStream so we get play-count bumps but keep existing timing data.
   void _registerSongPlay(String id, String title, String artist, String artwork) {
@@ -2124,8 +2375,8 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     if (_recentlyPlayedItems.length > 50) {
       _recentlyPlayedItems.removeLast();
     }
-    _flushRecentlyPlayed();
-    notifyListeners();
+    _saveRecentlyPlayed();
+    _scheduleNotifyListeners();
   }
 
   /// Register a song play without clobbering accumulated durationSeconds.
@@ -2211,6 +2462,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
   @override
   void dispose() {
+    _notifyDebounceTimer?.cancel();
+    _registerPlayTimer?.cancel();
+    _passiveTraceTimer?.cancel();
     _currentRadioStation = null;
     _flushRecentlyPlayed(); // ensure final state is always persisted
     _durationSubject.close();

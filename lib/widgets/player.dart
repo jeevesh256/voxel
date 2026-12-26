@@ -13,6 +13,7 @@ import 'dart:math';
 import 'dart:io';
 import 'dart:async';
 import '../services/audio_service.dart';
+import '../services/debug_tracer.dart';
 import '../services/song_metadata_cache.dart';
 import '../models/settings_model.dart';
 import '../models/radio_station.dart';
@@ -58,8 +59,15 @@ void _noOp() {}
 class _DragSafeButton extends StatefulWidget {
   final Widget child;
   final VoidCallback? onPressed;
+  final bool blockVerticalDrag;
+  final String debugLabel;
 
-  const _DragSafeButton({required this.child, this.onPressed});
+  const _DragSafeButton({
+    required this.child,
+    this.onPressed,
+    this.blockVerticalDrag = false,
+    this.debugLabel = 'button',
+  });
 
   @override
   State<_DragSafeButton> createState() => _DragSafeButtonState();
@@ -73,25 +81,72 @@ class _DragSafeButtonState extends State<_DragSafeButton> {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: () {}, // Consumes gesture tap event so parent SlidingPlayer GestureDetector does not expand player
+      onVerticalDragStart: widget.blockVerticalDrag
+          ? (details) {
+              if (DebugTracer.instance.enabled) {
+                DebugTracer.instance.log(
+                  'INPUT',
+                  'DragSafeButton(${widget.debugLabel}) blocked vdrag start pos=(${details.globalPosition.dx.toStringAsFixed(0)},${details.globalPosition.dy.toStringAsFixed(0)})',
+                );
+              }
+            }
+          : null,
+      onVerticalDragUpdate: widget.blockVerticalDrag ? (_) {} : null,
+      onVerticalDragEnd: widget.blockVerticalDrag
+          ? (details) {
+              if (DebugTracer.instance.enabled) {
+                DebugTracer.instance.log(
+                  'INPUT',
+                  'DragSafeButton(${widget.debugLabel}) blocked vdrag end vy=${(details.primaryVelocity ?? 0).round()}',
+                );
+              }
+            }
+          : null,
       behavior: HitTestBehavior.opaque,
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (event) {
           _startPos = event.position;
           _isCancelled = false;
+          if (DebugTracer.instance.enabled) {
+            DebugTracer.instance.log(
+              'INPUT',
+              'DragSafeButton(${widget.debugLabel}) down pos=(${event.position.dx.toStringAsFixed(0)},${event.position.dy.toStringAsFixed(0)}) blockV=${widget.blockVerticalDrag}',
+            );
+          }
         },
         onPointerMove: (event) {
           if (_startPos != null && !_isCancelled) {
             final dy = (event.position.dy - _startPos!.dy).abs();
             final dx = (event.position.dx - _startPos!.dx).abs();
-            if (dy > 6.0 || dx > 10.0) {
+            if (dy > 24.0 || dx > 24.0) {
               _isCancelled = true;
+              if (DebugTracer.instance.enabled) {
+                DebugTracer.instance.log(
+                  'INPUT',
+                  'DragSafeButton(${widget.debugLabel}) cancelled dx=${dx.toStringAsFixed(1)} dy=${dy.toStringAsFixed(1)} blockV=${widget.blockVerticalDrag}',
+                );
+              }
             }
           }
         },
         onPointerUp: (event) {
+          if (DebugTracer.instance.enabled) {
+            DebugTracer.instance.log(
+              'INPUT',
+              'DragSafeButton(${widget.debugLabel}) up cancelled=$_isCancelled',
+            );
+          }
           if (!_isCancelled && widget.onPressed != null) {
             widget.onPressed!();
+          }
+        },
+        onPointerCancel: (event) {
+          if (DebugTracer.instance.enabled) {
+            DebugTracer.instance.log(
+              'INPUT',
+              'DragSafeButton(${widget.debugLabel}) pointer cancel',
+            );
           }
         },
         child: AbsorbPointer(
@@ -102,12 +157,84 @@ class _DragSafeButtonState extends State<_DragSafeButton> {
   }
 }
 
-class _SlidingPlayerState extends State<SlidingPlayer> {
+class _SlidingPlayerState extends State<SlidingPlayer>
+    with TickerProviderStateMixin {
   // Cache the combined stream so a new broadcast isn't created on every build().
   // asBroadcastStream() creates a new StreamController each call — doing that
   // inside build() would leak subscriptions on every rebuild.
-  Stream<(PlayerState, MediaItem?)>? _playerStream;
+  Stream<(PlayerState, MediaItem?, LoopMode)>? _playerStream;
   AudioPlayerService? _cachedAudioService;
+  bool _isUserSwiping = false;
+  bool _isVerticalDragging = false;
+  bool _isArtworkMorphed = false;
+  String? _lastActiveSyncKey;
+  final GlobalKey<_SwipeTrackCarouselState> _miniCarouselKey =
+      GlobalKey<_SwipeTrackCarouselState>();
+  final GlobalKey<_SwipeTrackCarouselState> _artCarouselKey =
+      GlobalKey<_SwipeTrackCarouselState>();
+
+  void _scheduleAdjacentArtPrecache(
+    BuildContext context,
+    AudioPlayerService audioService,
+    int sequenceLength,
+    int queueIndex,
+  ) {
+    final decodeWidth =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(320, 600);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final loopAll = audioService.loopMode == LoopMode.all;
+      for (final rawIdx in [queueIndex - 1, queueIndex + 1]) {
+        final idx = loopAll
+            ? (rawIdx + sequenceLength) % sequenceLength
+            : rawIdx;
+        if (idx < 0 || idx >= sequenceLength) continue;
+        final item = audioService.trackAtIndex(idx);
+        final uri = item?.artUri;
+        if (uri != null && uri.scheme == 'file') {
+          precacheImage(
+            ResizeImage(FileImage(File(uri.toFilePath())), width: decodeWidth),
+            context,
+          );
+        }
+      }
+    });
+  }
+
+  void _triggerButtonSkip(int offset) {
+    final audioService = _cachedAudioService ?? context.read<AudioPlayerService>();
+    final artState = _artCarouselKey.currentState;
+    final miniState = _miniCarouselKey.currentState;
+
+    if (offset < 0) {
+      final isMidway = audioService.player.position.inSeconds > 3;
+      final atQueueStart = audioService.loopMode == LoopMode.off &&
+          (audioService.player.currentIndex ?? 0) == 0;
+      if (isMidway || atQueueStart) {
+        audioService.player.seek(Duration.zero);
+        if (atQueueStart && !isMidway) {
+          if (artState != null && artState.mounted) {
+            artState.triggerBoundaryBounce(offset);
+          } else if (miniState != null && miniState.mounted) {
+            miniState.triggerBoundaryBounce(offset);
+          }
+        }
+        return;
+      }
+    }
+    if (artState != null && artState.mounted) {
+      artState.triggerSkip(offset);
+      return;
+    }
+    if (miniState != null && miniState.mounted) {
+      miniState.triggerSkip(offset);
+      return;
+    }
+    audioService.skipBy(offset);
+  }
 
   @override
   void didChangeDependencies() {
@@ -115,36 +242,99 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
     final audioService = context.read<AudioPlayerService>();
     if (_cachedAudioService != audioService) {
       _cachedAudioService = audioService;
-      _playerStream = Rx.combineLatest2(
-        audioService.player.playerStateStream,
+      _playerStream = Rx.combineLatest3(
+        audioService.player.playerStateStream
+            .distinct((a, b) => a.playing == b.playing),
         audioService.currentMediaStream,
-        (PlayerState state, MediaItem? media) => (state, media),
+        audioService.player.loopModeStream,
+        (PlayerState state, MediaItem? media, LoopMode loopMode) =>
+            (state, media, loopMode),
       ).asBroadcastStream();
     }
   }
 
-  void _handleDragUpdate(DragUpdateDetails details) {
+  void _handleVerticalDismissDelta(double deltaDy) {
     FocusManager.instance.primaryFocus?.unfocus();
-    final delta = details.delta.dy;
     final screenHeight = MediaQuery.of(context).size.height;
     if (screenHeight > 0) {
       widget.controller.value =
-          (widget.controller.value - delta / screenHeight).clamp(0.0, 1.0);
+          (widget.controller.value - deltaDy / screenHeight).clamp(0.0, 1.0);
     }
   }
 
-  void _handleDragEnd(DragEndDetails details) {
-    final velocity = details.primaryVelocity ?? 0;
-    if (velocity > 150) {
-      FocusManager.instance.primaryFocus?.unfocus();
-      widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
-    } else if (velocity < -150) {
-      widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
-    } else if (widget.controller.value < 0.6) {
-      FocusManager.instance.primaryFocus?.unfocus();
-      widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
+  void _settleVerticalDismiss(double velocity) {
+    final value = widget.controller.value;
+    final double target;
+    if (value > 0.97 && velocity < 450) {
+      target = 1.0;
+    } else if (value < 0.03 && velocity > -450) {
+      target = 0.0;
+    } else if (velocity > 120) {
+      target = 0.0;
+    } else if (velocity < -120) {
+      target = 1.0;
+    } else if (value < 0.6) {
+      target = 0.0;
     } else {
-      widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
+      target = 1.0;
+    }
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'player settle t=${widget.controller.value.toStringAsFixed(2)} vy=${velocity.round()} -> $target',
+      );
+    }
+    if (target == 0.0) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+    widget.controller.animateTo(target, curve: Curves.easeOutCubic);
+  }
+
+  void _handleDragStart(DragStartDetails details) {
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'player vdrag START t=${widget.controller.value.toStringAsFixed(2)} pos=(${details.globalPosition.dx.toStringAsFixed(0)},${details.globalPosition.dy.toStringAsFixed(0)}) swiping=$_isUserSwiping',
+      );
+    }
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    if (_isUserSwiping) return;
+    if (!_isVerticalDragging && DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'player vdrag ACTIVE t=${widget.controller.value.toStringAsFixed(2)} dy=${details.delta.dy.toStringAsFixed(1)} pos=(${details.globalPosition.dx.toStringAsFixed(0)},${details.globalPosition.dy.toStringAsFixed(0)})',
+      );
+    }
+    _isVerticalDragging = true;
+    _handleVerticalDismissDelta(details.delta.dy);
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    final wasDragging = _isVerticalDragging;
+    _isVerticalDragging = false;
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'player vdrag END t=${widget.controller.value.toStringAsFixed(2)} vy=${(details.primaryVelocity ?? 0).round()} wasDragging=$wasDragging swiping=$_isUserSwiping',
+      );
+    }
+    if (_isUserSwiping || !wasDragging) return;
+    _settleVerticalDismiss(details.primaryVelocity ?? 0);
+  }
+
+  void _handleDragCancel() {
+    if (!_isVerticalDragging) return;
+    _isVerticalDragging = false;
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'player vertical drag cancelled t=${widget.controller.value.toStringAsFixed(2)} swiping=$_isUserSwiping',
+      );
+    }
+    if (!_isUserSwiping) {
+      _settleVerticalDismiss(0.0);
     }
   }
 
@@ -184,28 +374,69 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
     final topInset = mediaQuery.padding.top;
     final bottomInset = mediaQuery.padding.bottom;
     final metrics = BottomChromeMetrics.of(context);
-    final audioService = context.watch<AudioPlayerService>();
+    final audioService = context.read<AudioPlayerService>();
+    final isLiked = context.select<AudioPlayerService, bool>((s) {
+      if (!s.isRadioPlaying) return s.isLiked;
+      final r = s.currentRadioStation;
+      if (r == null) return false;
+      return s
+          .getPlaylistRadios('favourite_radios')
+          .any((item) => item.id == r.id);
+    });
 
-    return StreamBuilder<(PlayerState, MediaItem?)>(
+    return StreamBuilder<(PlayerState, MediaItem?, LoopMode)>(
       stream: _playerStream,
       builder: (context, snapshot) {
         final isRadio = audioService.isRadioPlaying;
         final radio = audioService.currentRadioStation;
-        final metadata = snapshot.data?.$2 ?? audioService.currentMedia;
+        final isPlaying = snapshot.data?.$1.playing ?? false;
+        final loopMode = snapshot.data?.$3 ?? audioService.loopMode;
+        final loopAll = loopMode == LoopMode.all;
+        final loopOne = loopMode == LoopMode.one;
+        final sequence = audioService.player.sequence;
+        final queueIndex = (sequence != null && sequence.isNotEmpty)
+            ? audioService.activeQueueIndex.clamp(0, sequence.length - 1)
+            : 0;
+        final hasQueueMultiple =
+            !isRadio && sequence != null && sequence.length > 1;
+        final canPrevTrack =
+            hasQueueMultiple && (loopAll || loopOne || queueIndex > 0);
+        final canNextTrack =
+            hasQueueMultiple &&
+            (loopAll || loopOne || queueIndex < sequence.length - 1);
+        final prevIndex = !canPrevTrack
+            ? -1
+            : loopOne
+                ? queueIndex
+                : (queueIndex > 0 ? queueIndex - 1 : sequence.length - 1);
+        final nextIndex = !canNextTrack
+            ? -1
+            : loopOne
+                ? queueIndex
+                : (queueIndex < sequence.length - 1 ? queueIndex + 1 : 0);
+        final metadata = (!isRadio && sequence != null && sequence.isNotEmpty)
+            ? (audioService.trackAtIndex(queueIndex) ?? snapshot.data?.$2)
+            : (snapshot.data?.$2 ?? audioService.currentMedia);
 
         if (metadata == null && radio == null) {
           return const SizedBox.shrink();
         }
 
-        final isPlaying = snapshot.data?.$1.playing ?? false;
-
-        final isLiked = !isRadio
-            ? audioService.isLiked
-            : isRadio &&
-                radio != null &&
-                audioService
-                    .getPlaylistRadios('favourite_radios')
-                    .any((r) => r.id == radio.id);
+        final activeSyncKey = isRadio && radio != null
+            ? 'radio-${radio.id}'
+            : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}';
+        if (_lastActiveSyncKey != activeSyncKey) {
+          _lastActiveSyncKey = activeSyncKey;
+          _SyncRegistry.bumpStart(activeSyncKey, DateTime.now());
+          if (!isRadio && sequence != null && sequence.length > 1) {
+            _scheduleAdjacentArtPrecache(
+              context,
+              audioService,
+              sequence.length,
+              queueIndex,
+            );
+          }
+        }
 
         final String? artPath = isRadio && radio != null
             ? (radio.artworkUrl.isNotEmpty && isValidArtwork(radio.artworkUrl)
@@ -264,8 +495,10 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
             final expandedSize = screenWidth - 48.0;
             final currentSize = collapsedSize + (expandedSize - collapsedSize) * t;
 
+            const miniProgressBarHeight = 3.0;
+            final miniContentHeight = metrics.miniPlayerHeight - miniProgressBarHeight;
             final collapsedLeft = metrics.miniPlayerHeight * 0.16;
-            final collapsedTop = (metrics.miniPlayerHeight - collapsedSize) / 2;
+            final collapsedTop = (miniContentHeight - collapsedSize) / 2;
             final expandedLeft = 24.0;
             final expandedTop = topInset + 80.0;
 
@@ -281,14 +514,24 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
             final showFullScreen = fullScreenOpacity > 0.0;
 
             return GestureDetector(
-              onTap: t == 0.0
+              onTap: t < 0.5
                   ? () {
+                      _isVerticalDragging = false;
+                      _isUserSwiping = false;
+                      if (DebugTracer.instance.enabled) {
+                        DebugTracer.instance.log(
+                          'INPUT',
+                          'mini player open tap t=${t.toStringAsFixed(2)}',
+                        );
+                      }
                       FocusManager.instance.primaryFocus?.unfocus();
                       widget.controller.animateTo(1.0, curve: Curves.easeOutCubic);
                     }
                   : null,
+              onVerticalDragStart: _handleDragStart,
               onVerticalDragUpdate: _handleDragUpdate,
               onVerticalDragEnd: _handleDragEnd,
+              onVerticalDragCancel: _handleDragCancel,
               behavior: HitTestBehavior.opaque,
               child: Container(
                 decoration: BoxDecoration(
@@ -342,65 +585,106 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                           left: collapsedLeft + collapsedSize + (metrics.miniPlayerHeight * 0.16),
                           right: 0,
                           top: 0,
-                          height: metrics.miniPlayerHeight,
+                          height: miniContentHeight,
                           child: Opacity(
                             opacity: miniPlayerOpacity,
                             child: RepaintBoundary(
                               child: Row(
                                 children: [
                                   Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(right: 16),
-                                      child: Column(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          SizedBox(
-                                            height: metrics.miniPlayerTitleHeight,
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(milliseconds: 300),
-                                              child: AutoScrollText(
-                                                key: ValueKey(metadata?.id ?? 'no_title'),
-                                                isRadio && radio != null
-                                                    ? radio.name
-                                                    : metadata?.title ?? 'No Track Playing',
-                                                style: TextStyle(
-                                                  color: Theme.of(context).colorScheme.onSurface,
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w500,
+                                    child: hasQueueMultiple
+                                        ? _SwipeTrackCarousel(
+                                            key: _miniCarouselKey,
+                                            trackKey: 'mini_${queueIndex}_${metadata?.id ?? ""}',
+                                            canPrev: canPrevTrack,
+                                            canNext: canNextTrack,
+                                            isBlocked: () =>
+                                                _isVerticalDragging ||
+                                                widget.controller.isAnimating,
+                                            onDragStateChanged: (active) =>
+                                                _isUserSwiping = active,
+                                            onCommit: (offset) {
+                                              _triggerHapticTap();
+                                              audioService.skipBy(offset);
+                                            },
+                                            onVerticalFallbackUpdate:
+                                                _handleVerticalDismissDelta,
+                                            onVerticalFallbackEnd:
+                                                _settleVerticalDismiss,
+                                            prevChild: prevIndex >= 0
+                                                ? _buildMiniTitleBlock(
+                                                    context,
+                                                    metrics,
+                                                    sequence[prevIndex].tag
+                                                        as MediaItem?,
+                                                    animateScroll: false,
+                                                  )
+                                                : const SizedBox.shrink(),
+                                            currentChild: _buildMiniTitleBlock(
+                                              context,
+                                              metrics,
+                                              metadata,
+                                              animateScroll: true,
+                                            ),
+                                            nextChild: nextIndex >= 0
+                                                ? _buildMiniTitleBlock(
+                                                    context,
+                                                    metrics,
+                                                    sequence[nextIndex].tag
+                                                        as MediaItem?,
+                                                    animateScroll: false,
+                                                  )
+                                                : const SizedBox.shrink(),
+                                          )
+                                        : Padding(
+                                            padding: const EdgeInsets.only(right: 16),
+                                            child: Column(
+                                              mainAxisAlignment: MainAxisAlignment.center,
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                SizedBox(
+                                                  height: metrics.miniPlayerTitleHeight,
+                                                  child: AutoScrollText(
+                                                    key: ValueKey(metadata?.id ?? 'no_title'),
+                                                    isRadio && radio != null
+                                                        ? radio.name
+                                                        : metadata?.title ?? 'No Track Playing',
+                                                    style: TextStyle(
+                                                      color: Theme.of(context).colorScheme.onSurface,
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w500,
+                                                    ),
+                                                    velocity: 20.0,
+                                                    pauseAfterRound: const Duration(milliseconds: 1600),
+                                                    syncKey: isRadio && radio != null
+                                                        ? 'radio-${radio.id}'
+                                                        : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}',
+                                                  ),
                                                 ),
-                                                velocity: 20.0,
-                                                pauseAfterRound: const Duration(milliseconds: 1600),
-                                                syncKey: isRadio && radio != null
-                                                    ? 'radio-${radio.id}'
-                                                    : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}',
-                                              ),
+                                                SizedBox(
+                                                  height: metrics.miniPlayerArtistHeight,
+                                                  child: Align(
+                                                    alignment: Alignment.centerLeft,
+                                                    child: Text(
+                                                      isRadio && radio != null
+                                                          ? (radio.genre)
+                                                          : primaryArtist(metadata?.artist),
+                                                      style: TextStyle(
+                                                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                                        fontSize: 12,
+                                                      ),
+                                                      maxLines: 1,
+                                                      softWrap: false,
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
-                                          SizedBox(
-                                            height: metrics.miniPlayerArtistHeight,
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(milliseconds: 300),
-                                              child: Text(
-                                                key: ValueKey(metadata?.id ?? 'no_artist'),
-                                                isRadio && radio != null
-                                                    ? (radio.genre)
-                                                    : primaryArtist(metadata?.artist),
-                                                style: TextStyle(
-                                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                                  fontSize: 12,
-                                                ),
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
                                   ),
                                   _DragSafeButton(
+                                    debugLabel: 'mini_like',
                                     onPressed: () {
                                       _triggerHapticLike();
                                       if (isRadio && radio != null) {
@@ -424,6 +708,7 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                                     ),
                                   ),
                                   _DragSafeButton(
+                                    debugLabel: 'mini_play_pause',
                                     onPressed: () {
                                       _triggerHapticPlayPause();
                                       audioService.playPause();
@@ -470,6 +755,7 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                                 behavior: HitTestBehavior.translucent,
                                 onVerticalDragUpdate: _handleDragUpdate,
                                 onVerticalDragEnd: _handleDragEnd,
+                                onVerticalDragCancel: _handleDragCancel,
                                 child: NotificationListener<ScrollNotification>(
                                   onNotification: (notification) {
                                     if (notification is OverscrollNotification &&
@@ -490,7 +776,7 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                                             .clamp(0.0, double.infinity),
                                       ),
                                       child: Center(
-                                        child: _buildControls(context),
+                                        child: _buildControls(context, metadata),
                                       ),
                                     ),
                                   ),
@@ -500,33 +786,104 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                           ),
                         ),
 
-                      // Artwork — wrapped in pressable spring widget when fully expanded
-                      Positioned(
-                        left: currentLeft,
-                        top: currentTop,
-                        width: currentSize,
-                        height: currentSize,
-                        child: _PressableArtwork(
-                          enabled: t > 0.85,
-                          borderRadius: t * 15.0 + 5.0,
-                          cardColor: const Color(0xFF121212),
-                          boxShadow: t > 0.05
-                              ? BoxShadow(
-                                  color: Colors.black.withOpacity(0.35 * t),
-                                  blurRadius: 15.0 * t,
-                                  offset: Offset(0, 10.0 * t),
-                                )
-                              : null,
-                          child: RepaintBoundary(
-                            child: _buildArtworkWidget(
+                      // Artwork — keep _SwipeTrackCarousel mounted across the entire
+                      // 0.0..1.0 transition to avoid a widget-tree swap/pop at t=0.96.
+                      if (hasQueueMultiple)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          top: currentTop,
+                          height: currentSize,
+                          child: _SwipeTrackCarousel(
+                            key: _artCarouselKey,
+                            trackKey: 'art_${queueIndex}_${metadata?.id ?? ""}',
+                            canPrev: canPrevTrack,
+                            canNext: canNextTrack,
+                            clipOverflow: false,
+                            deferHitTest: t < 0.96,
+                            isBlocked: () =>
+                                t < 0.96 || _isVerticalDragging,
+                            onDragStateChanged: (active) =>
+                                _isUserSwiping = active,
+                            onCommit: (offset) {
+                              _triggerHapticTap();
+                              audioService.skipBy(offset);
+                            },
+                            onVerticalFallbackUpdate:
+                                _handleVerticalDismissDelta,
+                            onVerticalFallbackEnd: _settleVerticalDismiss,
+                            prevChild: t > 0.96 && prevIndex >= 0
+                                ? _buildExpandedArtCard(
+                                    context,
+                                    horizontalInset: currentLeft,
+                                    borderRadius: t * 15.0 + 5.0,
+                                    t: t,
+                                    interactive: false,
+                                    usePressable: _isArtworkMorphed,
+                                    forcedMorphed: _isArtworkMorphed,
+                                    metadata: sequence[prevIndex].tag
+                                        as MediaItem?,
+                                  )
+                                : const SizedBox.shrink(),
+                            currentChild: _buildExpandedArtCard(
                               context,
-                              isRadio: isRadio,
-                              radio: radio,
+                              horizontalInset: currentLeft,
+                              rightInset: (screenWidth - currentLeft - currentSize)
+                                  .clamp(0.0, screenWidth),
+                              borderRadius: t * 15.0 + 5.0,
+                              t: t,
+                              interactive: t > 0.85,
+                              onMorphChanged: (morphed) {
+                                if (mounted && _isArtworkMorphed != morphed) {
+                                  setState(() => _isArtworkMorphed = morphed);
+                                }
+                              },
                               metadata: metadata,
+                            ),
+                            nextChild: t > 0.96 && nextIndex >= 0
+                                ? _buildExpandedArtCard(
+                                    context,
+                                    horizontalInset: currentLeft,
+                                    borderRadius: t * 15.0 + 5.0,
+                                    t: t,
+                                    interactive: false,
+                                    usePressable: _isArtworkMorphed,
+                                    forcedMorphed: _isArtworkMorphed,
+                                    metadata: sequence[nextIndex].tag
+                                        as MediaItem?,
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        )
+                      else
+                        Positioned(
+                          left: currentLeft,
+                          top: currentTop,
+                          width: currentSize,
+                          height: currentSize,
+                          child: _PressableArtwork(
+                            enabled: t > 0.85,
+                            borderRadius: t * 15.0 + 5.0,
+                            cardColor: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            boxShadow: t > 0.05
+                                ? BoxShadow(
+                                    color: Colors.black.withOpacity(0.35 * t),
+                                    blurRadius: 15.0 * t,
+                                    offset: Offset(0, 10.0 * t),
+                                  )
+                                : null,
+                            child: RepaintBoundary(
+                              child: _buildArtworkWidget(
+                                context,
+                                isRadio: isRadio,
+                                radio: radio,
+                                metadata: metadata,
+                              ),
                             ),
                           ),
                         ),
-                      ),
 
                       // MiniPlayer progress bar
                       if (showMiniPlayer)
@@ -557,6 +914,122 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
 },
 );
 }
+
+  Widget _buildMiniTitleBlock(
+    BuildContext context,
+    BottomChromeMetrics metrics,
+    MediaItem? item, {
+    bool animateScroll = true,
+  }) {
+    final titleText = item?.title ?? 'No Track Playing';
+    final titleStyle = TextStyle(
+      color: Theme.of(context).colorScheme.onSurface,
+      fontSize: 14,
+      fontWeight: FontWeight.w500,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(right: 16),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: metrics.miniPlayerTitleHeight,
+            child: animateScroll
+                ? AutoScrollText(
+                    key: ValueKey('mini_t_${item?.id ?? "none"}'),
+                    titleText,
+                    style: titleStyle,
+                    velocity: 20.0,
+                    pauseAfterRound: const Duration(milliseconds: 1600),
+                    syncKey: 'song-${item?.id ?? item?.title ?? "unknown"}',
+                  )
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      titleText,
+                      style: titleStyle,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+          ),
+          SizedBox(
+            height: metrics.miniPlayerArtistHeight,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                primaryArtist(item?.artist),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12,
+                ),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpandedArtCard(
+    BuildContext context, {
+    required double horizontalInset,
+    double? rightInset,
+    required double borderRadius,
+    required double t,
+    required bool interactive,
+    bool usePressable = true,
+    bool forcedMorphed = false,
+    ValueChanged<bool>? onMorphChanged,
+    required MediaItem? metadata,
+  }) {
+    final shadow = t > 0.05
+        ? BoxShadow(
+            color: Colors.black.withOpacity(0.28 * t),
+            blurRadius: 6.0 * t,
+            offset: Offset(0, 6.0 * t),
+          )
+        : null;
+    final art = _buildArtworkWidget(
+      context,
+      isRadio: false,
+      radio: null,
+      metadata: metadata,
+    );
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: horizontalInset,
+        right: rightInset ?? horizontalInset,
+      ),
+      child: usePressable
+          ? _PressableArtwork(
+              enabled: interactive,
+              borderRadius: borderRadius,
+              cardColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+              boxShadow: shadow,
+              forcedMorphed: forcedMorphed,
+              onMorphChanged: onMorphChanged,
+              child: art,
+            )
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(borderRadius),
+                boxShadow: shadow != null ? [shadow] : null,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(borderRadius),
+                child: art,
+              ),
+            ),
+    );
+  }
 
   Widget _buildArtworkWidget(
     BuildContext context, {
@@ -646,18 +1119,27 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
       );
     } else if (metadata?.artUri != null) {
       final artUrlStr = metadata!.artUri!.toString();
+      final decodeWidth =
+          (MediaQuery.sizeOf(context).width *
+                  MediaQuery.devicePixelRatioOf(context))
+              .round()
+              .clamp(320, 600);
       if (metadata.artUri!.scheme == 'file') {
         artwork = Image.file(
           File(metadata.artUri!.toFilePath()),
           fit: BoxFit.cover,
-          filterQuality: FilterQuality.medium,
+          cacheWidth: decodeWidth,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
           errorBuilder: (_, __, ___) => getFallbackIcon(false),
         );
       } else if (isValidArtwork(artUrlStr)) {
         artwork = Image.network(
           artUrlStr,
           fit: BoxFit.cover,
-          filterQuality: FilterQuality.medium,
+          cacheWidth: decodeWidth,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
           errorBuilder: (_, __, ___) => getFallbackIcon(false),
         );
       } else {
@@ -667,19 +1149,14 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
       artwork = getFallbackIcon(isRadio);
     }
 
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 350),
-      switchInCurve: Curves.easeOut,
-      switchOutCurve: Curves.easeIn,
-      child: SizedBox.expand(
-        key: ValueKey(keyStr.isEmpty ? 'placeholder' : keyStr),
-        child: artwork,
-      ),
+    return SizedBox.expand(
+      key: ValueKey(keyStr.isEmpty ? 'placeholder' : keyStr),
+      child: artwork,
     );
   }
 
   Widget _buildHeader(BuildContext context) {
-    final audioService = context.watch<AudioPlayerService>();
+    final audioService = context.read<AudioPlayerService>();
     final playlistName = audioService.currentPlaylistName;
     final isRadio = audioService.isRadioPlaying;
     final topInset = MediaQuery.of(context).padding.top;
@@ -699,6 +1176,15 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
                     iconSize: 36,
                     color: Colors.white.withOpacity(0.9),
                     onPressed: () {
+                      _isVerticalDragging = false;
+                      _isUserSwiping = false;
+                      if (DebugTracer.instance.enabled) {
+                        DebugTracer.instance.log(
+                          'INPUT',
+                          'player close arrow t=${widget.controller.value.toStringAsFixed(2)}',
+                        );
+                      }
+                      FocusManager.instance.primaryFocus?.unfocus();
                       widget.controller.animateTo(0.0, curve: Curves.easeOutCubic);
                     },
                   ),
@@ -869,109 +1355,108 @@ class _SlidingPlayerState extends State<SlidingPlayer> {
     );
   }
 
-  Widget _buildControls(BuildContext context) {
-    final audioService = context.watch<AudioPlayerService>();
+  Widget _buildControls(BuildContext context, MediaItem? metadata) {
+    final audioService = context.read<AudioPlayerService>();
+    final isLiked = context.select<AudioPlayerService, bool>((s) {
+      if (!s.isRadioPlaying) return s.isLiked;
+      final r = s.currentRadioStation;
+      if (r == null) return false;
+      return s
+          .getPlaylistRadios('favourite_radios')
+          .any((item) => item.id == r.id);
+    });
     final isRadio = audioService.isRadioPlaying;
     final radio = audioService.currentRadioStation;
     final metrics = BottomChromeMetrics.of(context);
-    
-    final isLiked = !isRadio
-        ? audioService.isLiked
-        : isRadio &&
-            radio != null &&
-            audioService
-                .getPlaylistRadios('favourite_radios')
-                .any((r) => r.id == radio.id);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          StreamBuilder<MediaItem?>(
-            stream: audioService.currentMediaStream,
-            builder: (context, snapshot) {
-              final metadata = snapshot.data;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: metrics.fullScreenTitleHeight,
-                          child: AutoScrollText(
-                            isRadio && radio != null
-                                ? (metadata?.title ?? radio.name)
-                                : metadata?.title ?? 'No Track Playing',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                            ),
-                            velocity: 30,
-                            pauseAfterRound: const Duration(milliseconds: 2000),
-                            syncKey: isRadio && radio != null
-                                ? 'radio-${radio.id}'
-                                : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}',
-                          ),
+                  Expanded(
+                    child: SizedBox(
+                      height: metrics.fullScreenTitleHeight,
+                      child: AutoScrollText(
+                        isRadio && radio != null
+                            ? (metadata?.title ?? radio.name)
+                            : metadata?.title ?? 'No Track Playing',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
                         ),
+                        velocity: 30,
+                        pauseAfterRound: const Duration(milliseconds: 2000),
+                        syncKey: isRadio && radio != null
+                            ? 'radio-${radio.id}'
+                            : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}',
                       ),
-                      const SizedBox(width: 12),
-                      _DragSafeButton(
-                        onPressed: () {
-                          _triggerHapticLike();
-                          if (isRadio && radio != null) {
-                            if (audioService
-                                .getPlaylistRadios('favourite_radios')
-                                .any((r) => r.id == radio.id)) {
-                              audioService.removeRadioFromPlaylist(
-                                  'favourite_radios', radio);
-                            } else {
-                              audioService.addRadioToPlaylist(
-                                  'favourite_radios', radio);
-                            }
-                          } else {
-                            audioService.toggleLike();
-                          }
-                        },
-                        child: VoxelLikeButton(
-                          isLiked: isLiked,
-                          iconSize: 28.0,
-                          color: Colors.white.withOpacity(0.8),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 4),
-                  SizedBox(
-                    height: metrics.fullScreenArtistHeight,
-                    child: AutoScrollText(
-                      isRadio && radio != null
-                          ? (metadata?.artist ?? radio.genre)
-                          : metadata?.artist ?? 'Unknown Artist',
-                      style: TextStyle(
-                        color: Colors.grey.shade300,
-                        fontSize: 16,
-                      ),
-                      velocity: 30,
-                      pauseAfterRound: const Duration(milliseconds: 2000),
-                      syncKey: isRadio && radio != null
-                          ? 'radio-${radio.id}'
-                          : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}',
+                  const SizedBox(width: 12),
+                  _DragSafeButton(
+                    debugLabel: 'fs_like',
+                    blockVerticalDrag: true,
+                    onPressed: () {
+                      _triggerHapticLike();
+                      if (isRadio && radio != null) {
+                        if (audioService
+                            .getPlaylistRadios('favourite_radios')
+                            .any((r) => r.id == radio.id)) {
+                          audioService.removeRadioFromPlaylist(
+                              'favourite_radios', radio);
+                        } else {
+                          audioService.addRadioToPlaylist(
+                              'favourite_radios', radio);
+                        }
+                      } else {
+                        audioService.toggleLike();
+                      }
+                    },
+                    child: VoxelLikeButton(
+                      isLiked: isLiked,
+                      iconSize: 28.0,
+                      color: Colors.white.withOpacity(0.8),
                     ),
                   ),
                 ],
-              );
-            },
+              ),
+              const SizedBox(height: 4),
+              SizedBox(
+                height: metrics.fullScreenArtistHeight,
+                child: AutoScrollText(
+                  isRadio && radio != null
+                      ? (metadata?.artist ?? radio.genre)
+                      : metadata?.artist ?? 'Unknown Artist',
+                  style: TextStyle(
+                    color: Colors.grey.shade300,
+                    fontSize: 16,
+                  ),
+                  velocity: 30,
+                  pauseAfterRound: const Duration(milliseconds: 2000),
+                  syncKey: isRadio && radio != null
+                      ? 'radio-${radio.id}'
+                      : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}',
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 20),
           const RepaintBoundary(
             child: _PlayerProgressBar(),
           ),
           const SizedBox(height: 20),
-          const RepaintBoundary(
-            child: _PlayerPlaybackControls(),
+          RepaintBoundary(
+            child: _PlayerPlaybackControls(
+              onPrevious: () => _triggerButtonSkip(-1),
+              onNext: () => _triggerButtonSkip(1),
+            ),
           ),
         ],
       ),
@@ -1055,7 +1540,7 @@ void resetAutoScrollForKey(String key) =>
     _SyncRegistry.bumpStart(key, DateTime.now());
 
 class AutoScrollText extends StatefulWidget {
-  /// Auto-scrolling text that mimics Spotify's marquee behaviour.
+  /// Continuous auto-scrolling marquee text.
   ///
   /// - `velocity` is pixels/second for the forward scroll.
   /// - `pauseAfterRound` is the duration to pause at the start/end of a round.
@@ -1085,10 +1570,10 @@ class AutoScrollText extends StatefulWidget {
   final double gap;
 
   @override
-  State<AutoScrollText> createState() => _SpotifyMarqueeState();
+  State<AutoScrollText> createState() => _AutoScrollMarqueeState();
 }
 
-class _SpotifyMarqueeState extends State<AutoScrollText>
+class _AutoScrollMarqueeState extends State<AutoScrollText>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   double _textWidth = 0.0;
@@ -1100,6 +1585,7 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
   bool _needReset = false;
   // Track the last seen sync generation so external bumps can reset us.
   int _seenSyncGen = 0;
+  int _startToken = 0;
 
   @override
   void initState() {
@@ -1119,7 +1605,6 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
     super.dispose();
   }
 
-  // no-op: animation is handled via [_controller] listener
   Future<void> _startMarquee() async {
     if (!_shouldScroll || _isDisposed) return;
 
@@ -1131,14 +1616,12 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
             .round();
     if (loopMs <= 0) return;
 
+    final token = ++_startToken;
     _running = true;
-
     _controller.duration = Duration(milliseconds: loopMs);
 
+    bool shouldInitialPause = _needReset;
     if (_needReset) {
-      // Force starting from the initial position
-      if (widget.syncKey != null)
-        _SyncRegistry.setStart(widget.syncKey!, DateTime.now());
       _controller.value = 0.0;
       _needReset = false;
     } else if (widget.syncKey != null) {
@@ -1146,11 +1629,27 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
       final start =
           _SyncRegistry.getOrCreateStart(widget.syncKey!, DateTime.now());
       final elapsed = DateTime.now().difference(start).inMilliseconds;
-      final initialValue =
-          ((elapsed % loopMs) / loopMs).clamp(0.0, 1.0).toDouble();
-      _controller.value = initialValue;
+      if (elapsed < 500) {
+        _controller.value = 0.0;
+        shouldInitialPause = true;
+      } else {
+        final initialValue =
+            ((elapsed % loopMs) / loopMs).clamp(0.0, 1.0).toDouble();
+        _controller.value = initialValue;
+      }
     } else {
       _controller.value = 0.0;
+      shouldInitialPause = true;
+    }
+
+    if (shouldInitialPause) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      if (_isDisposed || !mounted || token != _startToken || !_shouldScroll) {
+        return;
+      }
+      if (widget.syncKey != null) {
+        _SyncRegistry.setStart(widget.syncKey!, DateTime.now());
+      }
     }
 
     // start continuous repeating animation
@@ -1160,18 +1659,19 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
   @override
   void didUpdateWidget(covariant AutoScrollText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // If the text or sync key changed, ensure we start from the initial pos
+    // If the text or sync key changed, stop and reset so build() starts
+    // cleanly from 0.0 with the new text's duration.
     if (oldWidget.text != widget.text || oldWidget.syncKey != widget.syncKey) {
+      _startToken++;
       _needReset = true;
       if (_running && !_isDisposed) {
-        // restart animation from initial position immediately
         _controller.stop();
         _controller.value = 0.0;
-        _controller.repeat();
-        _needReset = false;
+        _running = false;
+      } else if (!_isDisposed) {
+        _controller.value = 0.0;
       }
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => setState(() {}));
   }
 
   @override
@@ -1272,65 +1772,77 @@ class _SpotifyMarqueeState extends State<AutoScrollText>
           );
         }
         // Add a soft fade at the left/right edges to mask wrapping and make
-        // continuous motion feel more natural.
-        return ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (rect) => LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            colors: [
-              Colors.transparent,
-              Colors.black,
-              Colors.black,
-              Colors.transparent,
-            ],
-            stops: const [0.0, 0.06, 0.94, 1.0],
-          ).createShader(Rect.fromLTWH(0, 0, _containerWidth, textHeight)),
-          child: ClipRect(
-            child: SizedBox(
-              height: textHeight,
-              width: _containerWidth,
-              child: Stack(
-                clipBehavior: Clip.hardEdge,
-                children: [
-                  // Use AnimatedBuilder to scope per-frame rebuilds to only this
-                  // scrolling Stack, preventing the LayoutBuilder+TextPainter above
-                  // from re-running on every animation tick.
-                  AnimatedBuilder(
-                    animation: _controller,
-                    builder: (context, _) {
-                    final double gap = widget.gap;
-                    final loopDistance = _textWidth + gap;
-                    final left = -(_controller.value * loopDistance);
-
-                    // Calculate how many copies we need to ensure the visible
-                    // area is always covered (defensive against edge cases where
-                    // loopDistance < containerWidth).
-                    final minCopies =
-                        ((_containerWidth / loopDistance).ceil() + 2)
-                            .clamp(2, 8);
-
-                    return Stack(
-                      children: List.generate(minCopies, (i) {
-                        return Positioned(
-                          left: left + i * loopDistance,
-                          top: 0,
-                          child: SizedBox(
-                            width: _textWidth,
-                            child: Text(
-                              widget.text,
-                              style: widget.style,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.visible,
-                            ),
-                          ),
-                        );
-                      }),
-                    );
-                  }),
-                ],
+        // continuous motion feel more natural. Keep the left edge opaque at
+        // the start (offset == 0) so the first letter is crisp, then fade it
+        // in smoothly over the first 16px of scroll.
+        final double gap = widget.gap;
+        final loopDistance = _textWidth + gap;
+        final minCopies =
+            ((_containerWidth / loopDistance).ceil() + 2).clamp(2, 8);
+        final strip = RepaintBoundary(
+          child: OverflowBox(
+            alignment: Alignment.centerLeft,
+            minWidth: 0,
+            maxWidth: double.infinity,
+            minHeight: textHeight,
+            maxHeight: textHeight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(
+                minCopies,
+                (i) => Padding(
+                  padding: EdgeInsets.only(right: gap),
+                  child: Text(
+                    widget.text,
+                    style: widget.style,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.visible,
+                  ),
+                ),
               ),
+            ),
+          ),
+        );
+
+        return ClipRect(
+          child: SizedBox(
+            height: textHeight,
+            width: _containerWidth,
+            child: AnimatedBuilder(
+              animation: _controller,
+              child: strip,
+              builder: (context, child) {
+                final scrolledPx = _controller.value * loopDistance;
+                final left = -scrolledPx;
+                final leftFade = (scrolledPx / 16.0).clamp(0.0, 1.0);
+                final leftColor = Color.lerp(
+                  Colors.black,
+                  Colors.transparent,
+                  leftFade,
+                )!;
+
+                return ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (rect) => LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      leftColor,
+                      Colors.black,
+                      Colors.black,
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.06, 0.94, 1.0],
+                  ).createShader(
+                    Rect.fromLTWH(0, 0, _containerWidth, textHeight),
+                  ),
+                  child: Transform.translate(
+                    offset: Offset(left, 0),
+                    child: child,
+                  ),
+                );
+              },
             ),
           ),
         );
@@ -1726,6 +2238,8 @@ class _PressableArtwork extends StatefulWidget {
     required this.cardColor,
     this.boxShadow,
     this.enabled = true,
+    this.forcedMorphed = false,
+    this.onMorphChanged,
   });
 
   final Widget child;
@@ -1735,6 +2249,8 @@ class _PressableArtwork extends StatefulWidget {
 
   /// Only respond to touches when the player is fully open.
   final bool enabled;
+  final bool forcedMorphed;
+  final ValueChanged<bool>? onMorphChanged;
 
   @override
   State<_PressableArtwork> createState() => _PressableArtworkState();
@@ -1754,33 +2270,67 @@ class _PressableArtworkState extends State<_PressableArtwork>
     duration: const Duration(seconds: 30),
   );
 
+  Timer? _pressDelayTimer;
   Timer? _longPressTimer;
   bool _isLockedMorphed = false;
+  bool _isDisposed = false;
   Offset? _startOffset;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.forcedMorphed) {
+      _isLockedMorphed = true;
+      _ctrl.value = 1.0;
+      _rotationCtrl.repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _PressableArtwork oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.forcedMorphed != oldWidget.forcedMorphed && !widget.enabled) {
+      _isLockedMorphed = widget.forcedMorphed;
+      _ctrl.value = widget.forcedMorphed ? 1.0 : 0.0;
+      if (widget.forcedMorphed) {
+        _rotationCtrl.repeat();
+      } else {
+        _rotationCtrl.stop();
+        _rotationCtrl.value = 0.0;
+      }
+    }
+  }
 
   double get _scale => lerpDouble(1.0, 0.96, _ctrl.value.clamp(0.0, 1.0))!;
 
   void _onPointerDown(PointerDownEvent event) {
-    if (!widget.enabled) return;
+    if (!widget.enabled || !mounted || _isDisposed) return;
     _startOffset = event.position;
+    _pressDelayTimer?.cancel();
     _longPressTimer?.cancel();
     
     if (_isLockedMorphed) {
       // If already morphed, a tap will unlock and reset it
       _isLockedMorphed = false;
+      widget.onMorphChanged?.call(false);
       _handleRelease();
       return;
     }
     
-    // Scale down first smoothly (0.0 -> 0.15 progress)
-    _ctrl.animateTo(
-      0.15,
-      duration: const Duration(milliseconds: 150),
-      curve: Curves.easeOutCubic,
-    );
+    // Delay press-down scale slightly so swipes never invalidate the artwork layer.
+    _pressDelayTimer = Timer(const Duration(milliseconds: 90), () {
+      if (!mounted || _isDisposed || _startOffset == null) return;
+      _ctrl.animateTo(
+        0.15,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOutCubic,
+      );
+    });
 
     _longPressTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || _isDisposed) return;
       _isLockedMorphed = true;
+      widget.onMorphChanged?.call(true);
       final settings = context.read<SettingsModel>();
       if (settings.hapticsEnabled && settings.hapticsOnLongPress) {
         HapticFeedback.lightImpact();
@@ -1793,9 +2343,11 @@ class _PressableArtworkState extends State<_PressableArtwork>
   }
 
   void _onPointerMove(PointerMoveEvent event) {
-    if (_startOffset == null) return;
+    if (!mounted || _isDisposed || _startOffset == null) return;
     final difference = (event.position - _startOffset!).distance;
-    if (difference > 12.0) { // If they moved their finger > 12 pixels, cancel the long press
+    if (difference > 10.0) { // If they moved their finger > 10 pixels, cancel the long press
+      _startOffset = null;
+      _pressDelayTimer?.cancel();
       _longPressTimer?.cancel();
       if (!_isLockedMorphed) {
         _handleRelease();
@@ -1805,6 +2357,7 @@ class _PressableArtworkState extends State<_PressableArtwork>
 
   void _onPointerUp(PointerUpEvent _) {
     _startOffset = null;
+    if (!mounted || _isDisposed) return;
     // Only release if we didn't complete the long press to lock the morph
     if (!_isLockedMorphed) {
       _handleRelease();
@@ -1813,13 +2366,17 @@ class _PressableArtworkState extends State<_PressableArtwork>
 
   void _onPointerCancel(PointerCancelEvent _) {
     _startOffset = null;
+    if (!mounted || _isDisposed) return;
     if (!_isLockedMorphed) {
       _handleRelease();
     }
   }
 
   void _handleRelease() {
+    _pressDelayTimer?.cancel();
     _longPressTimer?.cancel();
+    if (!mounted || _isDisposed) return;
+    if (_ctrl.value == 0.0 && _rotationCtrl.value == 0.0) return;
     _rotationCtrl.stop();
     _rotationCtrl.animateTo(0.0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
     
@@ -1830,6 +2387,8 @@ class _PressableArtworkState extends State<_PressableArtwork>
 
   @override
   void dispose() {
+    _isDisposed = true;
+    _pressDelayTimer?.cancel();
     _longPressTimer?.cancel();
     _ctrl.dispose();
     _rotationCtrl.dispose();
@@ -1902,12 +2461,35 @@ class _PressableArtworkState extends State<_PressableArtwork>
           animation: Listenable.merge([_ctrl, _rotationCtrl]),
           builder: (context, child) {
             final double progress = _ctrl.value.clamp(0.0, 1.0);
+            final double morphProgress =
+                ((progress - 0.16) / 0.84).clamp(0.0, 1.0);
             final double rotationAngle = _rotationCtrl.value * 2.0 * pi;
-            
+
+            if (morphProgress == 0.0 && rotationAngle == 0.0) {
+              final radius = BorderRadius.circular(widget.borderRadius);
+              return Transform.scale(
+                scale: _scale,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    color: const Color(0xFF121212),
+                    boxShadow: widget.boxShadow != null
+                        ? [widget.boxShadow!]
+                        : null,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: radius,
+                    clipBehavior: Clip.antiAlias,
+                    child: child!,
+                  ),
+                ),
+              );
+            }
+
             return LayoutBuilder(
               builder: (context, constraints) {
                 final Size size = Size(constraints.maxWidth, constraints.maxHeight);
-                final Path morphedPath = _generateMorphedPath(size, progress, rotationAngle);
+                final Path morphedPath = _generateMorphedPath(size, morphProgress, rotationAngle);
                 
                 return Transform.scale(
                   scale: _scale,
@@ -1920,19 +2502,19 @@ class _PressableArtworkState extends State<_PressableArtwork>
                         : null,
                     child: ClipPath(
                       clipper: _SharedPathClipper(path: morphedPath),
-                      clipBehavior: Clip.antiAliasWithSaveLayer,
+                      clipBehavior: Clip.antiAlias,
                       child: Container(
                         color: const Color(0xFF121212),
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            if (progress > 0.0)
+                            if (morphProgress > 0.0)
                               Positioned.fill(
                                 child: Container(
                                   decoration: BoxDecoration(
                                     gradient: RadialGradient(
                                       colors: [
-                                        Theme.of(context).primaryColor.withOpacity(0.4 * progress),
+                                        Theme.of(context).primaryColor.withValues(alpha: 0.4 * morphProgress),
                                         Colors.transparent,
                                       ],
                                       radius: 0.8,
@@ -2006,6 +2588,23 @@ class _PlayerProgressBar extends StatefulWidget {
 class _PlayerProgressBarState extends State<_PlayerProgressBar> {
   double? _dragValue;
   DateTime? _lastSeekTime;
+  Stream<(Duration, Duration)>? _progressStream;
+  AudioPlayerService? _cachedAudioService;
+  String? _lastTrackKey;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final audioService = context.read<AudioPlayerService>();
+    if (_cachedAudioService != audioService) {
+      _cachedAudioService = audioService;
+      _progressStream = Rx.combineLatest2(
+        audioService.player.positionStream,
+        audioService.stableDurationStream,
+        (position, duration) => (position, duration),
+      ).asBroadcastStream();
+    }
+  }
 
   void _triggerHapticScrub() {
     final settings = Provider.of<SettingsModel>(context, listen: false);
@@ -2030,13 +2629,15 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
   Widget build(BuildContext context) {
     final audioService = context.watch<AudioPlayerService>();
     final isRadio = audioService.isRadioPlaying;
+    final trackKey =
+        '${audioService.activeQueueIndex}_${audioService.currentTrack?.id ?? ""}';
+    if (_lastTrackKey != trackKey) {
+      _lastTrackKey = trackKey;
+      _dragValue = null;
+    }
 
     return StreamBuilder<(Duration, Duration)>(
-      stream: Rx.combineLatest2(
-        audioService.player.positionStream,
-        audioService.stableDurationStream,
-        (position, duration) => (position, duration),
-      ).asBroadcastStream(),
+      stream: _progressStream,
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const SizedBox(height: 48);
 
@@ -2169,7 +2770,13 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
 }
 
 class _PlayerPlaybackControls extends StatelessWidget {
-  const _PlayerPlaybackControls();
+  final VoidCallback? onPrevious;
+  final VoidCallback? onNext;
+
+  const _PlayerPlaybackControls({
+    this.onPrevious,
+    this.onNext,
+  });
 
   void _triggerHapticTap(BuildContext context) {
     final settings = Provider.of<SettingsModel>(context, listen: false);
@@ -2202,6 +2809,8 @@ class _PlayerPlaybackControls extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 _DragSafeButton(
+                  debugLabel: 'fs_shuffle',
+                  blockVerticalDrag: true,
                   onPressed: isRadio
                       ? null
                       : () {
@@ -2230,11 +2839,17 @@ class _PlayerPlaybackControls extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _DragSafeButton(
+                      debugLabel: 'fs_prev',
+                      blockVerticalDrag: true,
                       onPressed: isRadio
                           ? null
                           : () {
                               _triggerHapticTap(context);
-                              audioService.player.seekToPrevious();
+                              if (onPrevious != null) {
+                                onPrevious!();
+                              } else {
+                                audioService.skipToPrevious();
+                              }
                             },
                       child: const VoxelPlayerControlButton(
                         onPressed: _noOp,
@@ -2249,22 +2864,48 @@ class _PlayerPlaybackControls extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 16),
-                    VoxelPlayPauseButton(
-                      isPlaying: playing,
-                      isCookieEnabled: settings.cookiePlayPauseEnabled,
-                      size: 72.0,
-                      onPressed: () {
-                        _triggerHapticPlayPause(context);
-                        audioService.playPause();
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragStart: (details) {
+                        if (DebugTracer.instance.enabled) {
+                          DebugTracer.instance.log(
+                            'INPUT',
+                            'VoxelPlayPauseButton blocked vdrag start pos=(${details.globalPosition.dx.toStringAsFixed(0)},${details.globalPosition.dy.toStringAsFixed(0)})',
+                          );
+                        }
                       },
+                      onVerticalDragUpdate: (_) {},
+                      onVerticalDragEnd: (details) {
+                        if (DebugTracer.instance.enabled) {
+                          DebugTracer.instance.log(
+                            'INPUT',
+                            'VoxelPlayPauseButton blocked vdrag end vy=${(details.primaryVelocity ?? 0).round()}',
+                          );
+                        }
+                      },
+                      child: VoxelPlayPauseButton(
+                        isPlaying: playing,
+                        isCookieEnabled: settings.cookiePlayPauseEnabled,
+                        size: 72.0,
+                        onPressed: () {
+                          _triggerHapticPlayPause(context);
+                          audioService.playPause();
+                        },
+                      ),
                     ),
                     const SizedBox(width: 16),
                     _DragSafeButton(
+                      debugLabel: 'fs_next',
+                      blockVerticalDrag: true,
                       onPressed: isRadio
                           ? null
                           : () {
                               _triggerHapticTap(context);
-                              audioService.player.seekToNext();
+                              if (onNext != null) {
+                                onNext!();
+                              } else {
+                                audioService.skipToNext();
+                              }
                             },
                       child: const VoxelPlayerControlButton(
                         onPressed: _noOp,
@@ -2281,6 +2922,8 @@ class _PlayerPlaybackControls extends StatelessWidget {
                   ],
                 ),
                 _DragSafeButton(
+                  debugLabel: 'fs_repeat',
+                  blockVerticalDrag: true,
                   onPressed: isRadio
                       ? null
                       : () {
@@ -2311,7 +2954,26 @@ class _PlayerPlaybackControls extends StatelessWidget {
             const SizedBox(height: 28),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 48.0),
-                child: ExpressiveButtonRow(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragStart: (details) {
+                    if (DebugTracer.instance.enabled) {
+                      DebugTracer.instance.log(
+                        'INPUT',
+                        'ExpressiveButtonRow blocked vdrag start pos=(${details.globalPosition.dx.toStringAsFixed(0)},${details.globalPosition.dy.toStringAsFixed(0)})',
+                      );
+                    }
+                  },
+                  onVerticalDragUpdate: (_) {},
+                  onVerticalDragEnd: (details) {
+                    if (DebugTracer.instance.enabled) {
+                      DebugTracer.instance.log(
+                        'INPUT',
+                        'ExpressiveButtonRow blocked vdrag end vy=${(details.primaryVelocity ?? 0).round()}',
+                      );
+                    }
+                  },
+                  child: ExpressiveButtonRow(
                   height: 44.0,
                   left: SquishyButtonParams(
                     icon: const Icon(Icons.music_note_rounded),
@@ -2370,10 +3032,510 @@ class _PlayerPlaybackControls extends StatelessWidget {
                     },
                   ),
                 ),
+                ),
               ),
           ],
         );
       },
     );
+  }
+}
+
+/// Pure-GPU 3-slot horizontal spring carousel (prev / current / next) with zero
+/// PageView/ScrollPosition overhead and velocity-matched [SpringSimulation].
+class _SwipeTrackCarousel extends StatefulWidget {
+  final String trackKey;
+  final bool canPrev;
+  final bool canNext;
+  final bool clipOverflow;
+  final bool deferHitTest;
+  final bool Function()? isBlocked;
+  final ValueChanged<bool> onDragStateChanged;
+  final ValueChanged<int> onCommit;
+  final ValueChanged<double>? onVerticalFallbackUpdate;
+  final ValueChanged<double>? onVerticalFallbackEnd;
+  final Widget prevChild;
+  final Widget currentChild;
+  final Widget nextChild;
+
+  const _SwipeTrackCarousel({
+    super.key,
+    required this.trackKey,
+    required this.canPrev,
+    required this.canNext,
+    this.clipOverflow = true,
+    this.deferHitTest = false,
+    this.isBlocked,
+    required this.onDragStateChanged,
+    required this.onCommit,
+    this.onVerticalFallbackUpdate,
+    this.onVerticalFallbackEnd,
+    required this.prevChild,
+    required this.currentChild,
+    required this.nextChild,
+  });
+
+  @override
+  State<_SwipeTrackCarousel> createState() => _SwipeTrackCarouselState();
+}
+
+class _SwipeTrackCarouselState extends State<_SwipeTrackCarousel>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController.unbounded(
+    vsync: this,
+    value: 0.0,
+  );
+  bool _dragging = false;
+  bool _awaitingTrackChange = false;
+  bool _verticalDominant = false;
+  bool _handedOffToVertical = false;
+  Offset? _pointerStart;
+  double _lastPointerY = 0.0;
+  int _lastPointerTimeUs = 0;
+  double _lastVerticalVel = 0.0;
+  double _totalDx = 0.0;
+  double _totalDy = 0.0;
+  int _gestureToken = 0;
+  int _pendingOffset = 0;
+  final List<int> _queuedSkips = <int>[];
+  bool _isAnimatingButtonSkip = false;
+  bool _boundaryHapticFired = false;
+  Timer? _commitFallbackTimer;
+  double _width = 1.0;
+
+  @override
+  void didUpdateWidget(covariant _SwipeTrackCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Do not reset _ctrl.value while an active drag or in-flight skip slide
+    // is running, so rapid button clicks never cancel the slide mid-flight.
+    if (oldWidget.trackKey != widget.trackKey &&
+        !_dragging &&
+        !_isAnimatingButtonSkip &&
+        _pendingOffset == 0) {
+      _awaitingTrackChange = false;
+      _commitFallbackTimer?.cancel();
+      _ctrl.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _gestureToken++;
+    _commitFallbackTimer?.cancel();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> triggerBoundaryBounce(int offset) async {
+    if (_dragging || offset == 0) return;
+    _queuedSkips.clear();
+    await _playBoundaryNudge(offset);
+  }
+
+  Future<void> triggerSkip(int offset) async {
+    if (_dragging || offset == 0) {
+      if (DebugTracer.instance.enabled && _dragging) {
+        DebugTracer.instance.log(
+          'INPUT',
+          'triggerSkip($offset) ignored while dragging',
+        );
+      }
+      return;
+    }
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'triggerSkip($offset) queued=${_queuedSkips.length} anim=$_isAnimatingButtonSkip canPrev=${widget.canPrev} canNext=${widget.canNext}',
+      );
+    }
+    if ((offset > 0 && !widget.canNext) || (offset < 0 && !widget.canPrev)) {
+      _queuedSkips.clear();
+      await _playBoundaryNudge(offset);
+      return;
+    }
+    if (_isAnimatingButtonSkip) {
+      if (_queuedSkips.length < 12) {
+        _queuedSkips.add(offset);
+      }
+      return;
+    }
+    _queuedSkips.clear();
+    _isAnimatingButtonSkip = true;
+    try {
+      int pendingDelta = offset;
+      await _runSingleButtonSkip(offset, isRapidFollowUp: false);
+      while (mounted && _queuedSkips.isNotEmpty) {
+        final nextOffset = _queuedSkips.removeAt(0);
+        // Only apply boundary guard if we haven't already stepped away from it.
+        if (pendingDelta == 0 &&
+            ((nextOffset > 0 && !widget.canNext) ||
+                (nextOffset < 0 && !widget.canPrev))) {
+          _queuedSkips.clear();
+          await _playBoundaryNudge(nextOffset);
+          break;
+        }
+        pendingDelta += nextOffset;
+        _ctrl.value = 0.0;
+        await _runSingleButtonSkip(nextOffset, isRapidFollowUp: true);
+      }
+    } finally {
+      _isAnimatingButtonSkip = false;
+    }
+  }
+
+  Future<void> _runSingleButtonSkip(
+    int offset, {
+    required bool isRapidFollowUp,
+  }) async {
+    final token = ++_gestureToken;
+    _awaitingTrackChange = false;
+    _commitFallbackTimer?.cancel();
+    _ctrl.stop();
+    if (_ctrl.value != 0.0 && !isRapidFollowUp) {
+      _ctrl.value = 0.0;
+    }
+    _pendingOffset = offset;
+    final targetX = offset > 0 ? -_width : _width;
+    final isRapid = isRapidFollowUp || _queuedSkips.isNotEmpty;
+    // Material 3 Emphasized Decelerate: fast launch with a silky, deterministic settle.
+    const m3eDecelerate = Cubic(0.05, 0.7, 0.1, 1.0);
+    await _ctrl.animateTo(
+      targetX,
+      duration: Duration(milliseconds: isRapid ? 110 : 200),
+      curve: m3eDecelerate,
+    );
+    if (!mounted || token != _gestureToken) return;
+    _ctrl.value = targetX;
+    _pendingOffset = 0;
+    widget.onDragStateChanged(false);
+    _awaitingTrackChange = true;
+    _commitFallbackTimer?.cancel();
+    _commitFallbackTimer = Timer(const Duration(milliseconds: 180), () {
+      if (mounted && _awaitingTrackChange && !_isAnimatingButtonSkip) {
+        _awaitingTrackChange = false;
+        if (!_dragging) _ctrl.value = 0.0;
+      }
+    });
+    widget.onCommit(offset);
+  }
+
+  Future<void> _playBoundaryNudge(int offset) async {
+    final token = ++_gestureToken;
+    _awaitingTrackChange = false;
+    _pendingOffset = 0;
+    _commitFallbackTimer?.cancel();
+    _ctrl.stop();
+
+    final dir = offset > 0 ? -1.0 : 1.0;
+    final maxBounce = (_width * 0.14).clamp(24.0, 44.0);
+    final peakTarget = (_width * 0.11).clamp(20.0, 38.0);
+    final startX = _ctrl.value.clamp(-maxBounce, maxBounce);
+    // Keep a strong outward kick even when tapped rapidly mid-rebound.
+    final velocity = dir * peakTarget * 34.0;
+
+    HapticFeedback.selectionClick();
+    const spring = SpringDescription(
+      mass: 1.0,
+      stiffness: 280.0,
+      damping: 19.0,
+    );
+    await _ctrl.animateWith(SpringSimulation(spring, startX, 0.0, velocity));
+    if (mounted && token == _gestureToken) {
+      _ctrl.value = 0.0;
+    }
+  }
+
+  Future<void> _settleAndCommit(int offset, {double velocity = 0.0}) async {
+    final token = ++_gestureToken;
+    _pendingOffset = offset;
+    final targetX = offset == 0 ? 0.0 : (offset > 0 ? -_width : _width);
+    final remainingPx = (targetX - _ctrl.value).abs();
+    final remainingFrac = (remainingPx / _width).clamp(0.0, 1.0);
+    final absVel = velocity.abs();
+    final int settleMs;
+    if (offset == 0) {
+      settleMs = (remainingFrac * 200).round().clamp(90, 200);
+    } else if (absVel > 350.0) {
+      settleMs = (remainingPx / absVel * 1000.0).round().clamp(80, 175);
+    } else {
+      settleMs = (remainingFrac * 220).round().clamp(90, 220);
+    }
+    const m3eDecelerate = Cubic(0.05, 0.7, 0.1, 1.0);
+    await _ctrl.animateTo(
+      targetX,
+      duration: Duration(milliseconds: settleMs),
+      curve: m3eDecelerate,
+    );
+    if (!mounted || token != _gestureToken) return;
+    _ctrl.value = targetX;
+    _pendingOffset = 0;
+    widget.onDragStateChanged(false);
+    if (offset != 0) {
+      _awaitingTrackChange = true;
+      _commitFallbackTimer?.cancel();
+      _commitFallbackTimer = Timer(const Duration(milliseconds: 180), () {
+        if (mounted && _awaitingTrackChange) {
+          _awaitingTrackChange = false;
+          if (!_dragging) _ctrl.value = 0.0;
+        }
+      });
+      widget.onCommit(offset);
+    }
+  }
+
+  void _onDragStart(DragStartDetails _) {
+    final blocked = widget.isBlocked?.call() == true;
+    if (_verticalDominant) {
+      _dragging = false;
+      if (widget.onVerticalFallbackUpdate != null && !_handedOffToVertical) {
+        _handedOffToVertical = true;
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'INPUT',
+            'swipe -> vertical handoff at start dx=${_totalDx.toStringAsFixed(1)} dy=${_totalDy.toStringAsFixed(1)}',
+          );
+        }
+        widget.onVerticalFallbackUpdate!.call(_totalDy);
+      }
+      return;
+    }
+    if (blocked) {
+      if (DebugTracer.instance.enabled) {
+        DebugTracer.instance.log(
+          'INPUT',
+          'swipe blocked isBlocked=true',
+        );
+      }
+      _dragging = false;
+      return;
+    }
+    _gestureToken++;
+    _queuedSkips.clear();
+    _isAnimatingButtonSkip = false;
+    if (_pendingOffset != 0) {
+      final pending = _pendingOffset;
+      _pendingOffset = 0;
+      widget.onCommit(pending);
+    }
+    _awaitingTrackChange = false;
+    _boundaryHapticFired = false;
+    _commitFallbackTimer?.cancel();
+    _ctrl.stop();
+    if (_ctrl.value != 0.0) {
+      _ctrl.value = 0.0;
+    }
+    _dragging = true;
+    widget.onDragStateChanged(true);
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (!_dragging) return;
+    final maxOverscroll = (_width * 0.14).clamp(24.0, 44.0);
+    double next = _ctrl.value;
+    final dx = details.delta.dx;
+    if ((!widget.canPrev && (next > 0 || (next == 0 && dx > 0))) ||
+        (!widget.canNext && (next < 0 || (next == 0 && dx < 0)))) {
+      final tension = (1.0 - (next.abs() / maxOverscroll)).clamp(0.12, 1.0);
+      next += dx * 0.36 * tension;
+      if (!_boundaryHapticFired && next.abs() > 8.0) {
+        _boundaryHapticFired = true;
+        HapticFeedback.selectionClick();
+      }
+      _ctrl.value = !widget.canPrev
+          ? next.clamp(0.0, maxOverscroll)
+          : next.clamp(-maxOverscroll, 0.0);
+      return;
+    }
+    next += dx;
+    if (!widget.canPrev && next > 0) next = next.clamp(0.0, maxOverscroll);
+    if (!widget.canNext && next < 0) next = next.clamp(-maxOverscroll, 0.0);
+    _ctrl.value = next.clamp(-_width, _width);
+  }
+
+  Future<void> _onDragEnd(DragEndDetails details) async {
+    if (!_dragging) return;
+    _dragging = false;
+    final dx = _ctrl.value;
+    final vx = details.primaryVelocity ?? 0.0;
+    int offset = 0;
+    if (!_verticalDominant) {
+      if (widget.canNext &&
+          (dx <= -_width * 0.22 || (dx <= -24.0 && vx <= -300.0))) {
+        offset = 1;
+      } else if (widget.canPrev &&
+          (dx >= _width * 0.22 || (dx >= 24.0 && vx >= 300.0))) {
+        offset = -1;
+      }
+    }
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'INPUT',
+        'swipe end dx=${dx.toStringAsFixed(1)} vx=${vx.round()} -> offset=$offset (vertical=$_verticalDominant)',
+      );
+    }
+    await _settleAndCommit(offset, velocity: vx);
+  }
+
+  Future<void> _onDragCancel() async {
+    if (!_dragging) return;
+    _dragging = false;
+    _pendingOffset = 0;
+    widget.onDragStateChanged(false);
+    final token = ++_gestureToken;
+    await _ctrl.animateTo(
+      0.0,
+      duration: const Duration(milliseconds: 140),
+      curve: const Cubic(0.05, 0.7, 0.1, 1.0),
+    );
+    if (mounted && token == _gestureToken) {
+      _ctrl.value = 0.0;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _width = constraints.maxWidth > 0 ? constraints.maxWidth : 1.0;
+        final flow = Flow(
+          delegate: _CarouselFlowDelegate(
+            offset: _ctrl,
+            canPrev: widget.canPrev,
+            canNext: widget.canNext,
+          ),
+          children: [
+            RepaintBoundary(child: widget.prevChild),
+            RepaintBoundary(child: widget.currentChild),
+            RepaintBoundary(child: widget.nextChild),
+          ],
+        );
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (e) {
+            _pointerStart = e.position;
+            _lastPointerY = e.position.dy;
+            _lastPointerTimeUs = e.timeStamp.inMicroseconds;
+            _lastVerticalVel = 0.0;
+            _totalDx = 0.0;
+            _totalDy = 0.0;
+            _verticalDominant = false;
+            _handedOffToVertical = false;
+          },
+          onPointerMove: (e) {
+            if (_pointerStart == null) return;
+            final nowUs = e.timeStamp.inMicroseconds;
+            final dtUs = nowUs - _lastPointerTimeUs;
+            final dyStep = e.position.dy - _lastPointerY;
+            if (dtUs > 0) {
+              _lastVerticalVel = (dyStep / dtUs) * 1000000.0;
+            }
+            _lastPointerY = e.position.dy;
+            _lastPointerTimeUs = nowUs;
+
+            _totalDx = e.position.dx - _pointerStart!.dx;
+            _totalDy = e.position.dy - _pointerStart!.dy;
+
+            if (_handedOffToVertical) {
+              widget.onVerticalFallbackUpdate?.call(dyStep);
+              return;
+            }
+
+            if (!_verticalDominant &&
+                _totalDy.abs() > 14.0 &&
+                _totalDy.abs() > _totalDx.abs() * 1.05) {
+              _verticalDominant = true;
+              if (_dragging && _ctrl.value.abs() < 32.0) {
+                _dragging = false;
+                widget.onDragStateChanged(false);
+                _ctrl.animateTo(
+                  0.0,
+                  duration: const Duration(milliseconds: 120),
+                  curve: const Cubic(0.05, 0.7, 0.1, 1.0),
+                );
+                if (widget.onVerticalFallbackUpdate != null) {
+                  _handedOffToVertical = true;
+                  if (DebugTracer.instance.enabled) {
+                    DebugTracer.instance.log(
+                      'INPUT',
+                      'swipe -> vertical handoff dx=${_totalDx.toStringAsFixed(1)} dy=${_totalDy.toStringAsFixed(1)}',
+                    );
+                  }
+                  widget.onVerticalFallbackUpdate!.call(_totalDy);
+                }
+              }
+            }
+          },
+          onPointerUp: (_) {
+            if (_handedOffToVertical) {
+              _handedOffToVertical = false;
+              widget.onVerticalFallbackEnd?.call(_lastVerticalVel);
+            }
+            _pointerStart = null;
+          },
+          onPointerCancel: (_) {
+            if (_handedOffToVertical) {
+              _handedOffToVertical = false;
+              widget.onVerticalFallbackEnd?.call(0.0);
+            }
+            _pointerStart = null;
+          },
+          child: GestureDetector(
+            behavior: widget.deferHitTest
+                ? HitTestBehavior.deferToChild
+                : HitTestBehavior.opaque,
+            onHorizontalDragStart: _onDragStart,
+            onHorizontalDragUpdate: _onDragUpdate,
+            onHorizontalDragEnd: _onDragEnd,
+            onHorizontalDragCancel: _onDragCancel,
+            child: widget.clipOverflow ? ClipRect(child: flow) : flow,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CarouselFlowDelegate extends FlowDelegate {
+  final Animation<double> offset;
+  final bool canPrev;
+  final bool canNext;
+
+  _CarouselFlowDelegate({
+    required this.offset,
+    required this.canPrev,
+    required this.canNext,
+  }) : super(repaint: offset);
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) {
+    return BoxConstraints.tight(constraints.biggest);
+  }
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final width = context.size.width;
+    if (width <= 0) return;
+    final x = offset.value;
+
+    if (x > 0.5 && canPrev) {
+      context.paintChild(
+        0,
+        transform: Matrix4.translationValues(x - width, 0, 0),
+      );
+    }
+    context.paintChild(1, transform: Matrix4.translationValues(x, 0, 0));
+    if (x < -0.5 && canNext) {
+      context.paintChild(
+        2,
+        transform: Matrix4.translationValues(x + width, 0, 0),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CarouselFlowDelegate oldDelegate) {
+    return oldDelegate.offset != offset ||
+        oldDelegate.canPrev != canPrev ||
+        oldDelegate.canNext != canNext;
   }
 }

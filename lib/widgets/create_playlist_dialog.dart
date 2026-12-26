@@ -304,6 +304,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                                                 File(_selectedImagePath!),
                                                 width: 64,
                                                 height: 64,
+                                                cacheWidth: 192,
                                                 fit: BoxFit.cover,
                                               )
                                             : AnimatedContainer(

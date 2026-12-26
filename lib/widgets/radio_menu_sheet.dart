@@ -45,14 +45,15 @@ class _RadioMenuSheetState extends State<RadioMenuSheet> {
     return PlayerThemeWrapper(
       artPath: widget.radio.artworkUrl,
       fallbackColor: widget.accentColor,
+      debounceDuration: Duration.zero,
       builder: (context, dynamicScheme, extractedColor) {
         return AnimatedTheme(
           data: Theme.of(context).copyWith(
             colorScheme: dynamicScheme,
             primaryColor: extractedColor,
           ),
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeInOutCubic,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
           child: Builder(
             builder: (context) {
               final scheme = Theme.of(context).colorScheme;
@@ -60,8 +61,8 @@ class _RadioMenuSheetState extends State<RadioMenuSheet> {
               final backgroundColor = Color.lerp(extractedColor, scheme.surfaceContainerHigh, 0.85) ?? scheme.surfaceContainerHigh;
 
               return AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeInOutCubic,
+                duration: const Duration(milliseconds: 120),
+                curve: Curves.easeOutCubic,
                 decoration: BoxDecoration(
                   color: backgroundColor,
                   borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),

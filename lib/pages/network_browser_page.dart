@@ -976,6 +976,7 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
                                             if (artworkPath != null)
                                               Image.file(
                                                 File(artworkPath),
+                                                cacheWidth: 500,
                                                 fit: BoxFit.cover,
                                                 errorBuilder: (_, __, ___) => _buildHeroGradient(colorSubtle, colorFaint),
                                               )
@@ -1328,11 +1329,13 @@ class _NetworkBrowserTile extends StatelessWidget {
         child: isRemote
             ? Image.network(
                 url,
+                cacheWidth: 150,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => fallback,
               )
             : Image.file(
                 File(url),
+                cacheWidth: 150,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => fallback,
               ),
