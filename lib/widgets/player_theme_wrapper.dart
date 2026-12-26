@@ -258,59 +258,105 @@ class _PlayerThemeWrapperState extends State<PlayerThemeWrapper> {
     if (byteData == null) return null;
 
     final bytes = byteData.buffer.asUint8List();
-    // 12-bit quantized RGB buckets: [count, sumR, sumG, sumB]
-    final buckets = <int, List<int>>{};
+    // Group colorful pixels into 24 hue bins (15° each) so gradients of the
+    // same color combine cleanly instead of fragmenting across RGB cubes.
+    const int hueBins = 24;
+    final binCount = List<int>.filled(hueBins, 0);
+    final binWeight = List<double>.filled(hueBins, 0.0);
+    final binSumR = List<double>.filled(hueBins, 0.0);
+    final binSumG = List<double>.filled(hueBins, 0.0);
+    final binSumB = List<double>.filled(hueBins, 0.0);
+
+    // Fallback: 12-bit quantized buckets for neutral/monochrome covers.
+    final neutralBuckets = <int, List<int>>{};
+    int totalValid = 0;
+
     for (int i = 0; i + 3 < bytes.length; i += 4) {
       final a = bytes[i + 3];
       if (a < 128) continue;
       final r = bytes[i];
       final g = bytes[i + 1];
       final b = bytes[i + 2];
-      final key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-      final acc = buckets[key];
-      if (acc == null) {
-        buckets[key] = [1, r, g, b];
-      } else {
-        acc[0] += 1;
-        acc[1] += r;
-        acc[2] += g;
-        acc[3] += b;
-      }
-    }
-    if (buckets.isEmpty) return null;
+      totalValid++;
 
-    Color? bestVibrant;
-    double bestVibrantScore = -1.0;
-    Color? bestDominant;
-    int bestDominantCount = -1;
+      final color = Color.fromARGB(255, r, g, b);
+      final hsl = HSLColor.fromColor(color);
 
-    for (final acc in buckets.values) {
-      final count = acc[0];
-      final avgColor = Color.fromARGB(
-        255,
-        acc[1] ~/ count,
-        acc[2] ~/ count,
-        acc[3] ~/ count,
-      );
-      if (count > bestDominantCount) {
-        bestDominantCount = count;
-        bestDominant = avgColor;
-      }
-      final hsl = HSLColor.fromColor(avgColor);
-      if (hsl.saturation >= 0.20 &&
-          hsl.lightness >= 0.15 &&
-          hsl.lightness <= 0.82) {
-        final lightScore =
-            (1.0 - (hsl.lightness - 0.45).abs()).clamp(0.0, 1.0);
-        final score = hsl.saturation * hsl.saturation * lightScore * count;
-        if (score > bestVibrantScore) {
-          bestVibrantScore = score;
-          bestVibrant = avgColor;
+      if (hsl.lightness >= 0.08 && hsl.lightness <= 0.92) {
+        final key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        final acc = neutralBuckets[key];
+        if (acc == null) {
+          neutralBuckets[key] = [1, r, g, b];
+        } else {
+          acc[0] += 1;
+          acc[1] += r;
+          acc[2] += g;
+          acc[3] += b;
         }
       }
+
+      if (hsl.saturation >= 0.18 &&
+          hsl.lightness >= 0.10 &&
+          hsl.lightness <= 0.88) {
+        final bin = (hsl.hue / (360.0 / hueBins)).floor().clamp(0, hueBins - 1);
+        final lightScore =
+            (1.0 - (hsl.lightness - 0.48).abs()).clamp(0.2, 1.0);
+        final w = hsl.saturation * lightScore;
+        binCount[bin] += 1;
+        binWeight[bin] += w;
+        binSumR[bin] += r * w;
+        binSumG[bin] += g * w;
+        binSumB[bin] += b * w;
+      }
+    }
+    if (totalValid == 0) return null;
+
+    // Require the winning hue family to cover at least ~6% of valid pixels
+    // so tiny warm specks (e.g. skin tones on a cool cover) don't hijack it.
+    final minBinPixels = (totalValid * 0.06).ceil().clamp(1, totalValid);
+    int bestBin = -1;
+    double bestBinScore = -1.0;
+
+    for (int i = 0; i < hueBins; i++) {
+      if (binCount[i] < minBinPixels || binWeight[i] <= 0.0) continue;
+      // Combine coverage (count) and vibrance (binWeight) — rich, real colors
+      // win even on covers with large dark/black backgrounds.
+      final score = binWeight[i] * (0.5 + 0.5 * (binCount[i] / totalValid));
+      if (score > bestBinScore) {
+        bestBinScore = score;
+        bestBin = i;
+      }
     }
 
-    return bestVibrant ?? bestDominant;
+    if (bestBin >= 0) {
+      final w = binWeight[bestBin];
+      return Color.fromARGB(
+        255,
+        (binSumR[bestBin] / w).round().clamp(0, 255),
+        (binSumG[bestBin] / w).round().clamp(0, 255),
+        (binSumB[bestBin] / w).round().clamp(0, 255),
+      );
+    }
+
+    // Monochrome / very low saturation cover: use the dominant non-extreme tone.
+    if (neutralBuckets.isNotEmpty) {
+      List<int>? best;
+      for (final acc in neutralBuckets.values) {
+        if (best == null || acc[0] > best[0]) {
+          best = acc;
+        }
+      }
+      if (best != null) {
+        return Color.fromARGB(
+          255,
+          best[1] ~/ best[0],
+          best[2] ~/ best[0],
+          best[3] ~/ best[0],
+        );
+      }
+    }
+
+    return null;
   }
 
   static Future<ui.Image> _resolveUiImage(ImageProvider provider) {

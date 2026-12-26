@@ -165,6 +165,28 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     _playlist = ConcatenatingAudioSource(children: []);
     _player.setAudioSource(_playlist);
 
+    JustAudioBackground.isLikedGetter = () {
+      if (isRadioPlaying) {
+        final r = _currentRadioStation;
+        if (r == null) return false;
+        return _likedRadios.contains(r.id);
+      }
+      return isLiked;
+    };
+    JustAudioBackground.onToggleLike = () async {
+      if (isRadioPlaying) {
+        final r = _currentRadioStation;
+        if (r == null) return;
+        if (_likedRadios.contains(r.id)) {
+          removeRadioFromPlaylist('favourite_radios', r);
+        } else {
+          addRadioToPlaylist('favourite_radios', r);
+        }
+      } else {
+        await toggleLike();
+      }
+    };
+
     _playlistHandler.setQueueManager(this);
     _metadataCache.initialize();
     initOfflineFiles();
@@ -200,6 +222,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         }
 
         _scheduleNotifyListeners();
+        JustAudioBackground.refreshNotificationState();
       }
     });
 
@@ -732,6 +755,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       debugPrint('Radio added successfully. Total favourite radios: ${radios.length}');
       _saveLikedRadios();
       notifyListeners();
+      JustAudioBackground.refreshNotificationState();
     } else {
       debugPrint('Radio already exists in playlist');
     }
@@ -746,6 +770,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       debugPrint('Radio removed successfully. Total favourite radios: ${radios.length}');
       _saveLikedRadios();
       notifyListeners();
+      JustAudioBackground.refreshNotificationState();
     }
   }
 
@@ -769,6 +794,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
     await _saveLikedTracks();
     notifyListeners();
+    JustAudioBackground.refreshNotificationState();
   }
 
   Future<void> toggleLike() async {
@@ -792,6 +818,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
     await _saveLikedTracks();
     notifyListeners();
+    JustAudioBackground.refreshNotificationState();
   }
 
   Future<void> initialize() async {
@@ -833,6 +860,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         }
         _cleanupPlayedNextUpSongs();
         _scheduleNotifyListeners();
+        JustAudioBackground.refreshNotificationState();
       }
     });
   }

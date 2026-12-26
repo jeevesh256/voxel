@@ -110,4 +110,6 @@ flutter:
 dependency_overrides:
   just_audio:
     path: packages/just_audio
+  just_audio_background:
+    path: packages/just_audio_background
 
