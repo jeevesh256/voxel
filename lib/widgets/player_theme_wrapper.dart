@@ -19,7 +19,7 @@ class PlayerThemeWrapper extends StatefulWidget {
     required this.artPath,
     this.fallbackColor,
     this.parseArtwork = true,
-    this.debounceDuration = const Duration(milliseconds: 500),
+    this.debounceDuration = Duration.zero,
     required this.builder,
   });
 

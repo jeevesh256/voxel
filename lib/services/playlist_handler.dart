@@ -56,9 +56,10 @@ class PlaylistHandler extends ChangeNotifier {
   }
 
   Future<void> insertAtQueue(Song song, int index, {bool isNextUp = true}) async {
-    if (_queueManager != null && index >= 0 && index <= _queue.length) {
+    if (_queueManager != null) {
       await _queueManager!.insertAtQueue(song, index, isNextUp: isNextUp);
-      _queue.insert(index, song);
+      final safeIndex = index.clamp(0, _queue.length);
+      _queue.insert(safeIndex, song);
       notifyListeners();
     }
   }

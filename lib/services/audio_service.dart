@@ -1499,20 +1499,42 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         // If a radio station was active, stop it, clear the queue, and start playing the queued song immediately
         await _player.stop();
         _currentRadioStation = null;
+        _isCustomShuffling = false;
+        _unshuffledTrackIds.clear();
         _nextUpQueue.clear();
-        _nextUpQueue.add(song);
 
-        await _playlist.clear();
-        await _playlist.add(audioSource);
-        await _player.setAudioSource(_playlist);
+        _playlist = ConcatenatingAudioSource(children: [audioSource]);
+        await _player.setAudioSource(
+          _playlist,
+          initialIndex: 0,
+          initialPosition: Duration.zero,
+        );
         await _player.play();
         notifyListeners();
+        JustAudioBackground.refreshNotificationState();
         return;
       }
 
       // Standard queue insertion
+      // Safety net: ensure _playlist is the active ConcatenatingAudioSource on _player.
+      if (_player.audioSource != _playlist) {
+        final existing = _player.sequence
+                ?.map((s) => s)
+                .toList() ??
+            <IndexedAudioSource>[];
+        _playlist = ConcatenatingAudioSource(children: existing);
+        await _player.setAudioSource(
+          _playlist,
+          initialIndex: (_player.currentIndex ?? 0).clamp(
+            0,
+            existing.isEmpty ? 0 : existing.length - 1,
+          ),
+          initialPosition: _player.position,
+        );
+      }
+
       _nextUpQueue.add(song);
-      
+
       // Get current index to insert after current song
       final currentIndex = _player.currentIndex ?? 0;
       final insertIndex = currentIndex + 1;
@@ -1520,11 +1542,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
       // Insert the song right after the current song in the audio player
       await _playlist.insert(clampedInsertIndex, audioSource);
-      
-      if (_player.audioSource == null) {
-        await _player.setAudioSource(_playlist);
-      }
-      
+
       notifyListeners();
     } catch (e) {
       debugPrint('Error adding to queue: $e');
@@ -1573,15 +1591,36 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         // If a radio station was active, stop it, clear the queue, and start playing the queued song immediately
         await _player.stop();
         _currentRadioStation = null;
+        _isCustomShuffling = false;
+        _unshuffledTrackIds.clear();
         _nextUpQueue.clear();
-        if (isNextUp) _nextUpQueue.add(song);
 
-        await _playlist.clear();
-        await _playlist.add(audioSource);
-        await _player.setAudioSource(_playlist);
+        _playlist = ConcatenatingAudioSource(children: [audioSource]);
+        await _player.setAudioSource(
+          _playlist,
+          initialIndex: 0,
+          initialPosition: Duration.zero,
+        );
         await _player.play();
         notifyListeners();
+        JustAudioBackground.refreshNotificationState();
         return;
+      }
+
+      if (_player.audioSource != _playlist) {
+        final existing = _player.sequence
+                ?.map((s) => s)
+                .toList() ??
+            <IndexedAudioSource>[];
+        _playlist = ConcatenatingAudioSource(children: existing);
+        await _player.setAudioSource(
+          _playlist,
+          initialIndex: (_player.currentIndex ?? 0).clamp(
+            0,
+            existing.isEmpty ? 0 : existing.length - 1,
+          ),
+          initialPosition: _player.position,
+        );
       }
 
       final currentIdx = _player.currentIndex ?? -1;
