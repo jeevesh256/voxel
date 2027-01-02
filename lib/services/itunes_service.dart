@@ -155,6 +155,21 @@ class ITunesService {
   List<ITunesAlbum>? getCachedAlbumsSync(int artistId) =>
       _albumsSessionCache[artistId];
 
+  void setCachedArtistOverride(String artistName, ITunesArtist artist) {
+    final key = artistName.trim().toLowerCase();
+    _artistSessionCache[key] = artist;
+    _schedulePersistDiskCache();
+  }
+
+  void clearCachedArtist(String artistName) {
+    final key = artistName.trim().toLowerCase();
+    final existing = _artistSessionCache.remove(key);
+    if (existing != null) {
+      _albumsSessionCache.remove(existing.artistId);
+    }
+    _schedulePersistDiskCache();
+  }
+
   Future<List<ITunesTrack>> searchTracks({required String term, int limit = 10}) async {
     if (await NetworkPolicy.isOfflineModeEnabled()) return [];
     final uri = Uri.parse(_baseUrl).replace(queryParameters: {
@@ -1068,10 +1083,18 @@ class ITunesService {
     }
   }
 
-  Future<List<ITunesAlbum>> getArtistAlbumArtworks({required int artistId, int limit = 10}) async {
+  Future<List<ITunesAlbum>> getArtistAlbumArtworks({
+    required int artistId,
+    int limit = 10,
+    bool forceRefresh = false,
+  }) async {
     await ensureDiskCacheLoaded();
-    if (_albumsSessionCache.containsKey(artistId)) {
-      return _albumsSessionCache[artistId]!.take(limit).toList();
+    if (!forceRefresh && _albumsSessionCache.containsKey(artistId)) {
+      final cached = _albumsSessionCache[artistId]!;
+      // Only serve from cache when it has enough items for the requested limit.
+      if (cached.length >= limit || limit <= 1) {
+        return cached.take(limit).toList();
+      }
     }
     if (await NetworkPolicy.isOfflineModeEnabled()) return [];
     final uri = Uri.parse('https://itunes.apple.com/lookup').replace(queryParameters: {

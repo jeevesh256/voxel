@@ -28,12 +28,14 @@ class ExpressiveButtonGroup extends StatefulWidget {
   final List<SquishyButtonParams> items;
   final double height;
   final int? selectedIndex;
+  final List<double>? flexWeights;
 
   const ExpressiveButtonGroup({
     super.key,
     required this.items,
     this.height = 46.0,
     this.selectedIndex,
+    this.flexWeights,
   });
 
   @override
@@ -132,11 +134,15 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup>
             final rightNeighborT = i < count - 1 ? t[i + 1] : 0.0;
             final selfT = t[i];
 
-            final flex = (1.0 +
+            final baseFlex = (widget.flexWeights != null &&
+                    i < widget.flexWeights!.length)
+                ? widget.flexWeights![i]
+                : 1.0;
+            final flex = (baseFlex +
                     (selfT * 0.45) -
                     (leftNeighborT * 0.18) -
                     (rightNeighborT * 0.18))
-                .clamp(0.6, 1.6);
+                .clamp(0.6, 2.5);
 
             final leftSeamT = selfT > leftNeighborT ? selfT : leftNeighborT;
             final rightSeamT = selfT > rightNeighborT ? selfT : rightNeighborT;
@@ -205,13 +211,30 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup>
                     ),
                     clipBehavior: Clip.antiAlias,
                     alignment: Alignment.center,
-                    child: DefaultTextStyle.merge(
-                      style: TextStyle(
+                    child: IconTheme(
+                      data: IconThemeData(
                         color: item.foregroundColor,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13.5,
+                        size: 20,
                       ),
-                      child: item.label ?? const SizedBox.shrink(),
+                      child: DefaultTextStyle.merge(
+                        style: TextStyle(
+                          color: item.foregroundColor,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                        child: item.icon != null && item.label != null
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  item.icon!,
+                                  const SizedBox(width: 6),
+                                  item.label!,
+                                ],
+                              )
+                            : (item.icon ??
+                                item.label ??
+                                const SizedBox.shrink()),
+                      ),
                     ),
                   ),
                 ),

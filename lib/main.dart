@@ -528,12 +528,17 @@ class _MusicAppState extends State<MusicApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.detached) {
-      try {
-        final audioService = context.read<AudioPlayerService>();
+    try {
+      final audioService = context.read<AudioPlayerService>();
+      if (state == AppLifecycleState.resumed) {
+        audioService.setAppInForeground(true);
+      } else if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        audioService.setAppInForeground(false);
+      } else if (state == AppLifecycleState.detached) {
         audioService.player.stop();
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
   }
 
   @override

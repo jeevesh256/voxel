@@ -31,6 +31,7 @@ class CreatePlaylistDialog extends StatefulWidget {
   final int? initialColor;
   final String titleText;
   final String actionText;
+  final bool showColorPicker;
   final bool useBottomSheetStyle;
   final ScrollController? sheetScrollController;
   /// Direct onSubmit callback that receives (name, artworkPath, clearArtwork, color)
@@ -43,6 +44,7 @@ class CreatePlaylistDialog extends StatefulWidget {
     this.initialColor,
     this.titleText = 'Create Playlist',
     this.actionText = 'Create',
+    this.showColorPicker = true,
     this.useBottomSheetStyle = false,
     this.sheetScrollController,
     this.onSubmit,
@@ -478,7 +480,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                     const SizedBox(height: 22),
 
                     // Vibrant & Colorful Theme Accent Swatches Row
-                    if (_selectedImagePath == null) ...[
+                    if (widget.showColorPicker && _selectedImagePath == null) ...[
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 24),
                         child: Row(

@@ -609,6 +609,19 @@ class SearchPageState extends State<SearchPage>
     final appPath = _appDocumentsPath;
     if (appPath == null || appPath.isEmpty) return null;
     final safeName = artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    final overridePrefix = 'artist_img_${safeName}_';
+    String? latestOverride;
+    for (final name in _existingArtistImages) {
+      if (name.startsWith(overridePrefix) && name.endsWith('.jpg')) {
+        final suffix = name.substring(overridePrefix.length, name.length - 4);
+        if (RegExp(r'^\d+$').hasMatch(suffix)) {
+          if (latestOverride == null || name.compareTo(latestOverride) > 0) {
+            latestOverride = name;
+          }
+        }
+      }
+    }
+    if (latestOverride != null) return '$appPath/$latestOverride';
     final fileName = 'artist_img_$safeName.jpg';
     if (!_existingArtistImages.contains(fileName)) return null;
     return '$appPath/$fileName';

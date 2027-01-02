@@ -21,9 +21,11 @@ import '../widgets/applyable_metadata_item.dart';
 import '../widgets/song_menu_sheet.dart';
 import '../widgets/edit_metadata_sheet.dart';
 import '../widgets/player_theme_wrapper.dart';
+import '../widgets/squishy_action_button.dart';
 import '../utils/m3e_scroll_behavior.dart';
 import 'dart:typed_data';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 class ArtistPage extends StatefulWidget {
   final String artistName;
@@ -54,6 +56,9 @@ class _ArtistPageState extends State<ArtistPage> {
   bool _isLoadingAlbums = true;
 
   String? _cachedArtistImagePath;
+  bool _ignoreWidgetArtwork = false;
+  int _heroImageVersion = 0;
+  int _portraitRequestToken = 0;
 
   @override
   void initState() {
@@ -77,8 +82,12 @@ class _ArtistPageState extends State<ArtistPage> {
 
   Future<void> _loadCachedArtistImage() async {
     final cacheDir = await getApplicationDocumentsDirectory();
+    final prefs = await SharedPreferences.getInstance();
     final safeName = widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-    final filePath = '${cacheDir.path}/artist_img_$safeName.jpg';
+    final customPath = prefs.getString('artist_img_path_$safeName');
+    final filePath = (customPath != null && customPath.isNotEmpty)
+        ? customPath
+        : '${cacheDir.path}/artist_img_$safeName.jpg';
     final file = File(filePath);
     if (await file.exists() && mounted) {
       setState(() {
@@ -225,7 +234,7 @@ class _ArtistPageState extends State<ArtistPage> {
   }
 
   Widget _buildHeroArtworkFallback() {
-    final passedArt = widget.artistArtwork;
+    final passedArt = _ignoreWidgetArtwork ? null : widget.artistArtwork;
     if (passedArt != null && passedArt.isNotEmpty) {
       if (passedArt.startsWith('http://') || passedArt.startsWith('https://')) {
         return CachedNetworkImage(
@@ -333,6 +342,7 @@ class _ArtistPageState extends State<ArtistPage> {
                           _cachedArtistImagePath!.isNotEmpty)
                         Image.file(
                           File(_cachedArtistImagePath!),
+                          key: ValueKey('$_cachedArtistImagePath#$_heroImageVersion'),
                           cacheWidth: 600,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) =>
@@ -341,17 +351,45 @@ class _ArtistPageState extends State<ArtistPage> {
                       else
                         _buildHeroArtworkFallback(),
 
-                      // Gradient overlay
+                      // Subtle feathered blur over the lower edge so artwork melts seamlessly
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 180,
+                        child: ShaderMask(
+                          blendMode: BlendMode.dstIn,
+                          shaderCallback: (rect) => const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: [0.0, 0.55, 1.0],
+                            colors: [
+                              Colors.transparent,
+                              Colors.white,
+                              Colors.white,
+                            ],
+                          ).createShader(rect),
+                          child: ClipRect(
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                              child: const ColoredBox(color: Colors.transparent),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                      // Gradient overlay melting seamlessly into the page surface
                       Container(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            stops: const [0.0, 0.7, 1.0],
+                            stops: const [0.0, 0.45, 0.78, 1.0],
                             colors: [
-                              Colors.black.withOpacity(0.1),
-                              Colors.black.withOpacity(0.8),
-                              Colors.black,
+                              Colors.black.withValues(alpha: 0.12),
+                              colorScheme.surface.withValues(alpha: 0.25),
+                              colorScheme.surface.withValues(alpha: 0.85),
+                              colorScheme.surface,
                             ],
                           ),
                         ),
@@ -418,64 +456,109 @@ class _ArtistPageState extends State<ArtistPage> {
             ),
           ),
 
-          // Play and shuffle buttons — only when songs are in library
-          if (widget.songs.isNotEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-                child: Row(
-                  children: [
-                    // Large circular play button
-                    Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: IconButton(
-                        icon: Icon(
-                          Icons.play_arrow_rounded,
-                          size: 32,
-                          color: Theme.of(context).colorScheme.onPrimary,
+          // Play button + merged squishy Shuffle / Follow expressive row
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+              child: Builder(
+                builder: (context) {
+                  final settings = context.watch<SettingsModel>();
+                  final isFollowed = settings.isArtistFollowed(widget.artistName);
+                  final scheme = Theme.of(context).colorScheme;
+                  final followBg = isFollowed
+                      ? scheme.primaryContainer
+                      : scheme.surfaceContainerHighest.withValues(alpha: 0.75);
+                  final followFg = isFollowed
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurface;
+
+                  if (widget.songs.isEmpty) {
+                    return Row(
+                      children: [
+                        SizedBox(
+                          width: 124,
+                          child: SquishyActionButton(
+                            height: 44,
+                            backgroundColor: followBg,
+                            foregroundColor: followFg,
+                            icon: Icon(
+                              isFollowed ? Icons.check_rounded : Icons.add_rounded,
+                              size: 18,
+                            ),
+                            label: Text(isFollowed ? 'Following' : 'Follow'),
+                            onTap: () => settings.toggleFollowArtist(widget.artistName),
+                          ),
                         ),
-                        onPressed: () {
-                          audioService.playFiles(widget.songs, artistName: widget.artistName);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 20),
-                    // Shuffle button
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey[800]!, width: 1),
-                        shape: BoxShape.circle,
-                      ),
-                      child: IconButton(
-                        icon: Icon(
-                          Icons.shuffle,
-                          size: 20,
-                          color: Colors.grey[400],
+                      ],
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      // Large circular play button
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: scheme.primary,
+                          shape: BoxShape.circle,
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: () {
-                          final shuffledSongs = List<File>.from(widget.songs)
-                            ..shuffle();
-                          audioService.playFiles(
-                            shuffledSongs,
-                            artistName: widget.artistName,
-                            shuffled: true,
-                            unshuffledOrder: widget.songs,
-                          );
-                        },
+                        child: IconButton(
+                          icon: Icon(
+                            Icons.play_arrow_rounded,
+                            size: 32,
+                            color: scheme.onPrimary,
+                          ),
+                          onPressed: () {
+                            audioService.playFiles(
+                              widget.songs,
+                              artistName: widget.artistName,
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                      const SizedBox(width: 14),
+                      // Merged squishy Shuffle + Follow button group (Follow side larger)
+                      SizedBox(
+                        width: 210,
+                        child: ExpressiveButtonRow(
+                          height: 46,
+                          leftFlex: 1.0,
+                          rightFlex: 1.9,
+                          left: SquishyButtonParams(
+                            backgroundColor: scheme.surfaceContainerHighest
+                                .withValues(alpha: 0.75),
+                            foregroundColor: scheme.onSurface,
+                            icon: const Icon(Icons.shuffle_rounded, size: 22),
+                            onTap: () {
+                              final shuffledSongs = List<File>.from(widget.songs)
+                                ..shuffle();
+                              audioService.playFiles(
+                                shuffledSongs,
+                                artistName: widget.artistName,
+                                shuffled: true,
+                                unshuffledOrder: widget.songs,
+                              );
+                            },
+                          ),
+                          right: SquishyButtonParams(
+                            backgroundColor: followBg,
+                            foregroundColor: followFg,
+                            icon: Icon(
+                              isFollowed ? Icons.check_rounded : Icons.add_rounded,
+                              size: 19,
+                            ),
+                            label: Text(isFollowed ? 'Following' : 'Follow'),
+                            onTap: () => settings.toggleFollowArtist(widget.artistName),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
+          ),
 
           // Songs section — only shown when songs are in library
           if (widget.songs.isNotEmpty) ...[
@@ -839,6 +922,52 @@ class _ArtistPageState extends State<ArtistPage> {
           ],
 
           SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+              child: Center(
+                child: Material(
+                  color: Colors.white.withValues(alpha: 0.045),
+                  shape: StadiumBorder(
+                    side: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.07),
+                      width: 0.85,
+                    ),
+                  ),
+                  child: InkWell(
+                    onTap: _showWrongArtistSheet,
+                    customBorder: const StadiumBorder(),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.flag_outlined,
+                            size: 13.5,
+                            color: Colors.grey[400],
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Not the right artist?',
+                            style: TextStyle(
+                              color: Colors.grey[400],
+                              fontSize: 12,
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          SliverToBoxAdapter(
             child: SizedBox(
               height: MediaQuery.of(context).padding.bottom + 16.0,
             ),
@@ -849,6 +978,183 @@ class _ArtistPageState extends State<ArtistPage> {
   }),
         );
       },
+    );
+  }
+
+  void _evictHeroImageCache(File file) {
+    final provider = FileImage(file);
+    PaintingBinding.instance.imageCache.evict(provider);
+    PaintingBinding.instance.imageCache
+        .evict(ResizeImage(provider, width: 600));
+  }
+
+  Future<void> _deleteCachedArtistImage() async {
+    try {
+      final cacheDir = await getApplicationDocumentsDirectory();
+      final prefs = await SharedPreferences.getInstance();
+      final safeName = widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+      final paths = <String>{
+        '${cacheDir.path}/artist_img_$safeName.jpg',
+        if (prefs.getString('artist_img_path_$safeName') != null)
+          prefs.getString('artist_img_path_$safeName')!,
+        if (_cachedArtistImagePath != null) _cachedArtistImagePath!,
+      };
+      final overridePrefix = 'artist_img_${safeName}_';
+      await for (final entity in cacheDir.list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (name.startsWith(overridePrefix) && name.endsWith('.jpg')) {
+          final suffix = name.substring(overridePrefix.length, name.length - 4);
+          if (RegExp(r'^\d+$').hasMatch(suffix)) {
+            paths.add(entity.path);
+          }
+        }
+      }
+      for (final p in paths) {
+        if (p.isEmpty) continue;
+        final file = File(p);
+        _evictHeroImageCache(file);
+        if (await file.exists()) {
+          await file.delete();
+        }
+        _metadataCache.notifyArtworkUpdated(p);
+      }
+      await prefs.remove('artist_img_v18_$safeName');
+      await prefs.remove('artist_img_path_$safeName');
+    } catch (_) {}
+  }
+
+  Future<void> _refreshArtistPortrait(
+    ITunesArtist candidate,
+    List<ITunesAlbum> albums,
+    int token,
+  ) async {
+    try {
+      final cacheDir = await getApplicationDocumentsDirectory();
+      final prefs = await SharedPreferences.getInstance();
+      final safeName = widget.artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+      final verifiedKey = 'artist_img_v18_$safeName';
+      final pathKey = 'artist_img_path_$safeName';
+
+      String? imageUrl = await _itunesService.fetchArtistPortraitUrl(
+        artistName: candidate.artistName,
+        artistLinkUrl: candidate.artistLinkUrl,
+        verifiedAlbums: albums.map((a) => a.albumName).toList(),
+      );
+      if (!mounted || token != _portraitRequestToken) return;
+
+      if ((imageUrl == null || imageUrl.isEmpty) && albums.isNotEmpty) {
+        final featuredWithArt = albums.firstWhere(
+          (a) => a.artworkUrl.isNotEmpty,
+          orElse: () => albums.first,
+        );
+        if (featuredWithArt.artworkUrl.isNotEmpty) {
+          imageUrl = featuredWithArt.artworkUrl;
+        }
+      }
+      if (imageUrl != null && imageUrl.isNotEmpty) {
+        final resp = await http.get(Uri.parse(imageUrl));
+        if (!mounted || token != _portraitRequestToken) return;
+        if (resp.statusCode >= 200 &&
+            resp.statusCode < 300 &&
+            resp.bodyBytes.isNotEmpty) {
+          // Use a unique filename so both Flutter's ImageCache and
+          // PlayerThemeWrapper's LRU color cache immediately update.
+          final newFilePath =
+              '${cacheDir.path}/artist_img_${safeName}_${DateTime.now().millisecondsSinceEpoch}.jpg';
+          final newFile = File(newFilePath);
+          await newFile.writeAsBytes(resp.bodyBytes);
+          await prefs.setString(pathKey, newFilePath);
+          await prefs.setBool(verifiedKey, true);
+          _metadataCache.notifyArtworkUpdated(newFilePath);
+          if (mounted && token == _portraitRequestToken) {
+            setState(() {
+              _cachedArtistImagePath = newFilePath;
+              _ignoreWidgetArtwork = false;
+              _heroImageVersion++;
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _showWrongArtistSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) => _WrongArtistSheet(
+        artistName: widget.artistName,
+        currentArtistId: _artistInfo?.artistId,
+        itunesService: _itunesService,
+        onSelect: (candidate) async {
+          final token = ++_portraitRequestToken;
+          Navigator.pop(sheetCtx);
+          _itunesService.setCachedArtistOverride(
+            widget.artistName,
+            candidate,
+          );
+          await _deleteCachedArtistImage();
+          if (!mounted || token != _portraitRequestToken) return;
+          setState(() {
+            _artistInfo = candidate;
+            _albums = [];
+            _isLoadingAlbums = true;
+            _cachedArtistImagePath = null;
+            _ignoreWidgetArtwork = true;
+            _heroImageVersion++;
+          });
+          List<ITunesAlbum> albums = const [];
+          try {
+            albums = await _itunesService.getArtistAlbumArtworks(
+              artistId: candidate.artistId,
+              limit: 8,
+              forceRefresh: true,
+            );
+            if (mounted && token == _portraitRequestToken) {
+              setState(() {
+                _albums = albums;
+                _isLoadingAlbums = false;
+              });
+            }
+          } catch (_) {
+            if (mounted && token == _portraitRequestToken) {
+              setState(() => _isLoadingAlbums = false);
+            }
+          }
+          if (!mounted || token != _portraitRequestToken) return;
+          await _refreshArtistPortrait(candidate, albums, token);
+          if (mounted && token == _portraitRequestToken) {
+            VoxelToast.show(
+              context,
+              'Updated artist to ${candidate.artistName}',
+            );
+          }
+        },
+        onClear: () async {
+          final token = ++_portraitRequestToken;
+          Navigator.pop(sheetCtx);
+          _itunesService.clearCachedArtist(widget.artistName);
+          await _deleteCachedArtistImage();
+          if (!mounted || token != _portraitRequestToken) return;
+          setState(() {
+            _artistInfo = null;
+            _albums = [];
+            _isLoadingAlbums = false;
+            _cachedArtistImagePath = null;
+            _ignoreWidgetArtwork = true;
+            _heroImageVersion++;
+          });
+          VoxelToast.show(
+            context,
+            'Cleared cached artist info',
+          );
+        },
+      ),
     );
   }
 
@@ -1599,6 +1905,347 @@ class _ShimmerBoxState extends State<_ShimmerBox>
           ),
         );
       },
+    );
+  }
+}
+
+class _WrongArtistSheet extends StatefulWidget {
+  final String artistName;
+  final int? currentArtistId;
+  final ITunesService itunesService;
+  final ValueChanged<ITunesArtist> onSelect;
+  final VoidCallback onClear;
+
+  const _WrongArtistSheet({
+    required this.artistName,
+    this.currentArtistId,
+    required this.itunesService,
+    required this.onSelect,
+    required this.onClear,
+  });
+
+  @override
+  State<_WrongArtistSheet> createState() => _WrongArtistSheetState();
+}
+
+class _WrongArtistSheetState extends State<_WrongArtistSheet> {
+  late final TextEditingController _searchController =
+      TextEditingController(text: widget.artistName);
+  List<ITunesArtist> _results = [];
+  final Map<int, ITunesAlbum?> _previewAlbums = {};
+  bool _searching = false;
+  bool _hasSearched = false;
+  int _searchToken = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _runSearch();
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSearch() async {
+    final query = _searchController.text.trim();
+    if (query.isEmpty) return;
+    final token = ++_searchToken;
+    setState(() {
+      _searching = true;
+      _hasSearched = true;
+      _previewAlbums.clear();
+    });
+    final found =
+        await widget.itunesService.searchArtists(term: query, limit: 8);
+    if (!mounted || token != _searchToken) return;
+    setState(() {
+      _results = found;
+      _searching = false;
+    });
+    // Fetch each candidate's top album artwork + name in parallel so the user
+    // can visually identify the right artist.
+    for (final candidate in found) {
+      final cached = widget.itunesService.getCachedAlbumsSync(candidate.artistId);
+      if (cached != null) {
+        if (mounted && token == _searchToken) {
+          setState(() {
+            _previewAlbums[candidate.artistId] =
+                cached.isNotEmpty ? cached.first : null;
+          });
+        }
+        continue;
+      }
+      widget.itunesService
+          .getArtistAlbumArtworks(artistId: candidate.artistId, limit: 1)
+          .then((albums) {
+        if (!mounted || token != _searchToken) return;
+        setState(() {
+          _previewAlbums[candidate.artistId] =
+              albums.isNotEmpty ? albums.first : null;
+        });
+      }).catchError((_) {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 12,
+        bottom: MediaQuery.of(context).viewInsets.bottom +
+            MediaQuery.of(context).padding.bottom +
+            20,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.78,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: Colors.grey[700],
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const Text(
+              'Not the right artist?',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                letterSpacing: -0.3,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Pick the matching artist for "${widget.artistName}" below.',
+              style: TextStyle(color: Colors.grey[400], fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    style: const TextStyle(color: Colors.white),
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _runSearch(),
+                    decoration: InputDecoration(
+                      hintText: 'Search artist name...',
+                      hintStyle: TextStyle(color: Colors.grey[500]),
+                      prefixIcon: Icon(
+                        Icons.search_rounded,
+                        color: Colors.grey[400],
+                        size: 20,
+                      ),
+                      filled: true,
+                      fillColor: scheme.surfaceContainerHighest,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  onPressed: _searching ? null : _runSearch,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 14,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: const Text('Search'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (_searching)
+              const Padding(
+                padding: EdgeInsets.all(28),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_results.isNotEmpty)
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _results.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final candidate = _results[i];
+                    final isCurrent = widget.currentArtistId != null &&
+                        candidate.artistId == widget.currentArtistId;
+                    final previewLoaded =
+                        _previewAlbums.containsKey(candidate.artistId);
+                    final previewAlbum = _previewAlbums[candidate.artistId];
+                    final artUrl = previewAlbum?.artworkUrl ?? '';
+                    final hasArt = artUrl.startsWith('http://') ||
+                        artUrl.startsWith('https://');
+                    final subtitleParts = <String>[
+                      if (candidate.primaryGenre.isNotEmpty)
+                        candidate.primaryGenre,
+                      if (previewAlbum != null &&
+                          previewAlbum.albumName.isNotEmpty)
+                        previewAlbum.albumName,
+                    ];
+
+                    return Material(
+                      color: isCurrent
+                          ? scheme.primaryContainer.withValues(alpha: 0.25)
+                          : scheme.surfaceContainerHighest
+                              .withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(16),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => widget.onSelect(candidate),
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: isCurrent
+                                  ? scheme.primary.withValues(alpha: 0.7)
+                                  : Colors.transparent,
+                              width: 1.2,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: SizedBox(
+                                  width: 52,
+                                  height: 52,
+                                  child: !previewLoaded
+                                      ? const _ShimmerBox()
+                                      : hasArt
+                                          ? CachedNetworkImage(
+                                              imageUrl: artUrl,
+                                              fit: BoxFit.cover,
+                                              memCacheWidth: 160,
+                                              memCacheHeight: 160,
+                                              placeholder: (_, __) =>
+                                                  const _ShimmerBox(),
+                                              errorWidget: (_, __, ___) =>
+                                                  Container(
+                                                color: scheme.primaryContainer,
+                                                child: Icon(
+                                                  Icons.person_rounded,
+                                                  color:
+                                                      scheme.onPrimaryContainer,
+                                                ),
+                                              ),
+                                            )
+                                          : Container(
+                                              color: scheme.primaryContainer,
+                                              child: Icon(
+                                                Icons.person_rounded,
+                                                color:
+                                                    scheme.onPrimaryContainer,
+                                              ),
+                                            ),
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      candidate.artistName,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      subtitleParts.isNotEmpty
+                                          ? subtitleParts.join(' • ')
+                                          : 'Artist',
+                                      style: TextStyle(
+                                        color: Colors.grey[400],
+                                        fontSize: 13,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(
+                                isCurrent
+                                    ? Icons.check_circle_rounded
+                                    : Icons.chevron_right_rounded,
+                                color: isCurrent
+                                    ? scheme.primary
+                                    : Colors.grey[500],
+                                size: 22,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              )
+            else if (_hasSearched)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Center(
+                  child: Text(
+                    'No matching artists found.',
+                    style: TextStyle(color: Colors.grey[400]),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: widget.onClear,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Clear cached artist match'),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

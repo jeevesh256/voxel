@@ -28,7 +28,7 @@ class PlayerThemeWrapper extends StatefulWidget {
 }
 
 class _PlayerThemeWrapperState extends State<PlayerThemeWrapper> {
-  static const int _maxCacheSize = 40;
+  static const int _maxCacheSize = 120;
   static final Map<String, _ThemeCacheEntry> _cache = {};
   static final List<String> _cacheKeyOrder = []; // tracks insertion order for LRU eviction
   static final Map<String, Future<Color?>> _inFlightSeeds = {};
@@ -57,6 +57,7 @@ class _PlayerThemeWrapperState extends State<PlayerThemeWrapper> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_lastArtPath == widget.artPath && _currentScheme != null) return;
     _updateTheme();
   }
 

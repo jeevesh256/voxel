@@ -33,21 +33,11 @@ class SettingsPage extends StatelessWidget {
                   final settings = Provider.of<SettingsModel>(context);
                   return SwitchListTile(
                     title: const Text('Gapless Playback'),
+                    subtitle: const Text('Smooth fade between tracks'),
                     value: settings.gaplessPlayback,
                     onChanged: (value) {
                       settings.setGaplessPlayback(value);
-                    },
-                  );
-                },
-              ),
-              Builder(
-                builder: (context) {
-                  final settings = Provider.of<SettingsModel>(context);
-                  return SwitchListTile(
-                    title: const Text('Normalize Volume'),
-                    value: settings.normalizeVolume,
-                    onChanged: (value) {
-                      settings.setNormalizeVolume(value);
+                      context.read<AudioPlayerService>().setGaplessPlayback(value);
                     },
                   );
                 },
@@ -210,15 +200,6 @@ class SettingsPage extends StatelessWidget {
                         value: settings.dynamicThemeFromSong,
                         onChanged: (val) => settings.setDynamicThemeFromSong(val),
                       ),
-                      SwitchListTile(
-                        title: const Text('Hide Nav Bar Pill When Active'),
-                        subtitle: const Text(
-                          'Only show navigation pill while dragging between bottom bar tabs',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                        value: settings.hideNavBarPillWhenActive,
-                        onChanged: (val) => settings.setHideNavBarPillWhenActive(val),
-                      ),
                       const SizedBox(height: 12),
                     ],
                   );
@@ -306,49 +287,25 @@ class SettingsPage extends StatelessWidget {
                   );
                 },
               ),
+              _UpdateAllMetadataTile(
+                confirmDialog: _showConfirmDialog,
+              ),
+            ],
+          ),
+          _buildSectionDivider(),
+          _buildSection(
+            context,
+            'Experimental',
+            [
               ListTile(
-                title: const Text('Update All Song Metadata'),
-                trailing: Icon(Icons.library_music_outlined, color: scheme.onSurfaceVariant),
-                onTap: () async {
-                  final confirm = await _showConfirmDialog(
-                    context,
-                    'Update Metadata',
-                    'Are you sure you want to update metadata for all songs? This fetches details from iTunes and may take a moment.',
-                  );
-                  if (!confirm) return;
-
-                  final audioService = context.read<AudioPlayerService>();
-                  final metadataService = MetadataService();
-                  final cache = SongMetadataCache();
-                  await cache.initialize();
-                  final files = audioService.getPlaylistSongs('offline');
-                  final allowFileWrite =
-                      await AudioTagWriter.requestWritePermission(
-                    files.map((f) => f.path).toList(),
-                  );
-                  if (!context.mounted) return;
-                  VoxelToast.show(
-                    context,
-                    'Updating all song metadata... (this may take a while)',
-                  );
-                  int updated = 0;
-                  int filesWritten = 0;
-                  for (final file in files) {
-                    final oldSong = cache.createSongFromFile(file);
-                    final newSong =
-                        await metadataService.updateSongMetadata(oldSong);
-                    final wrote = await cache.saveMetadata(
-                      newSong,
-                      writeToFile: allowFileWrite,
-                    );
-                    if (wrote) filesWritten++;
-                    updated++;
-                  }
-                  cache.notifyArtworkUpdated();
-                  if (!context.mounted) return;
-                  VoxelToast.show(
-                    context,
-                    'Updated metadata for $updated songs ($filesWritten files)',
+                title: const Text('Experimental Features'),
+                subtitle: const Text('Silence trimming, normalization, and tweaks'),
+                trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (context) => const ExperimentalSettingsPage(),
+                    ),
                   );
                 },
               ),
@@ -453,6 +410,259 @@ class SettingsPage extends StatelessWidget {
 
   Widget _buildSectionDivider() {
     return const Divider(height: 24, indent: 16, endIndent: 16);
+  }
+}
+
+class ExperimentalSettingsPage extends StatelessWidget {
+  const ExperimentalSettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).padding.bottom + 16.0;
+    final scheme = Theme.of(context).colorScheme;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Experimental'),
+      ),
+      body: ListView(
+        padding: EdgeInsets.only(bottom: bottomInset),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text(
+              'Audio',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: scheme.primary,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ),
+          Builder(
+            builder: (context) {
+              final settings = Provider.of<SettingsModel>(context);
+              final audioService = context.watch<AudioPlayerService>();
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwitchListTile(
+                    title: const Text('Trim Silence'),
+                    subtitle: const Text(
+                      'Skips silent gaps at the start and end of tracks',
+                    ),
+                    value: settings.trimSilence,
+                    onChanged: (value) {
+                      settings.setTrimSilence(value);
+                      audioService.setTrimSilence(value);
+                    },
+                  ),
+                  if (audioService.isScanningSilence)
+                    _ScanProgressBar(
+                      done: audioService.silenceScanDone,
+                      total: audioService.silenceScanTotal,
+                    ),
+                ],
+              );
+            },
+          ),
+          Builder(
+            builder: (context) {
+              final settings = Provider.of<SettingsModel>(context);
+              final audioService = context.watch<AudioPlayerService>();
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwitchListTile(
+                    title: const Text('Normalize Volume'),
+                    subtitle: const Text('May take a moment on new tracks'),
+                    value: settings.normalizeVolume,
+                    onChanged: (value) {
+                      settings.setNormalizeVolume(value);
+                      audioService.setNormalizeVolume(value);
+                    },
+                  ),
+                  if (audioService.isScanningLoudness)
+                    _ScanProgressBar(
+                      done: audioService.loudnessScanDone,
+                      total: audioService.loudnessScanTotal,
+                    ),
+                ],
+              );
+            },
+          ),
+          const Divider(height: 24, indent: 16, endIndent: 16),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text(
+              'Interface',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: scheme.primary,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ),
+          Builder(
+            builder: (context) {
+              final settings = Provider.of<SettingsModel>(context);
+              return SwitchListTile(
+                title: const Text('Hide Nav Bar Pill When Active'),
+                subtitle: const Text(
+                  'Only show navigation pill while dragging between bottom bar tabs',
+                ),
+                value: settings.hideNavBarPillWhenActive,
+                onChanged: (val) => settings.setHideNavBarPillWhenActive(val),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UpdateAllMetadataTile extends StatelessWidget {
+  final Future<bool> Function(BuildContext, String, String) confirmDialog;
+
+  static final ValueNotifier<({bool active, int done, int total})> _progress =
+      ValueNotifier((active: false, done: 0, total: 0));
+
+  const _UpdateAllMetadataTile({required this.confirmDialog});
+
+  Future<void> _runUpdate(BuildContext context) async {
+    if (_progress.value.active) return;
+    final confirm = await confirmDialog(
+      context,
+      'Update Metadata',
+      'Are you sure you want to update metadata for all songs? This fetches details from iTunes and may take a moment.',
+    );
+    if (!confirm || !context.mounted) return;
+
+    final audioService = context.read<AudioPlayerService>();
+    final metadataService = MetadataService();
+    final cache = SongMetadataCache();
+    await cache.initialize();
+    final files = audioService.getPlaylistSongs('offline');
+    if (files.isEmpty) {
+      if (context.mounted) {
+        VoxelToast.show(context, 'No offline songs to update');
+      }
+      return;
+    }
+
+    final allowFileWrite = await AudioTagWriter.requestWritePermission(
+      files.map((f) => f.path).toList(),
+    );
+    if (context.mounted) {
+      VoxelToast.show(
+        context,
+        'Updating all song metadata... (this may take a while)',
+      );
+    }
+
+    _progress.value = (active: true, done: 0, total: files.length);
+    int updated = 0;
+    int filesWritten = 0;
+    try {
+      for (final file in files) {
+        final oldSong = cache.createSongFromFile(file);
+        final newSong = await metadataService.updateSongMetadata(oldSong);
+        final wrote = await cache.saveMetadata(
+          newSong,
+          writeToFile: allowFileWrite,
+        );
+        if (wrote) filesWritten++;
+        updated++;
+        _progress.value = (active: true, done: updated, total: files.length);
+      }
+      cache.notifyArtworkUpdated();
+      if (context.mounted) {
+        VoxelToast.show(
+          context,
+          'Updated metadata for $updated songs ($filesWritten files)',
+        );
+      }
+    } finally {
+      _progress.value = (active: false, done: 0, total: 0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ValueListenableBuilder<({bool active, int done, int total})>(
+      valueListenable: _progress,
+      builder: (context, state, _) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text('Update All Song Metadata'),
+              trailing: Icon(
+                Icons.library_music_outlined,
+                color: scheme.onSurfaceVariant,
+              ),
+              enabled: !state.active,
+              onTap: state.active ? null : () => _runUpdate(context),
+            ),
+            if (state.active && state.total > 0)
+              _ScanProgressBar(
+                done: state.done,
+                total: state.total,
+                labelPrefix: 'Updating',
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ScanProgressBar extends StatelessWidget {
+  final int done;
+  final int total;
+  final String labelPrefix;
+
+  const _ScanProgressBar({
+    required this.done,
+    required this.total,
+    this.labelPrefix = 'Scanning',
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final progress = total > 0 ? (done / total).clamp(0.0, 1.0) : 0.0;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 3,
+                backgroundColor: scheme.primary.withValues(alpha: 0.16),
+                valueColor: AlwaysStoppedAnimation(scheme.primary),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            '$labelPrefix $done/$total',
+            style: TextStyle(
+              fontSize: 11,
+              color: scheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

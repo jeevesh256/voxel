@@ -237,6 +237,24 @@ class _SlidingPlayerState extends State<SlidingPlayer>
   }
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_handleControllerDismiss);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_handleControllerDismiss);
+    super.dispose();
+  }
+
+  void _handleControllerDismiss() {
+    if (_isArtworkMorphed && widget.controller.value <= 0.01 && mounted) {
+      setState(() => _isArtworkMorphed = false);
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final audioService = context.read<AudioPlayerService>();
@@ -286,6 +304,9 @@ class _SlidingPlayerState extends State<SlidingPlayer>
     }
     if (target == 0.0) {
       FocusManager.instance.primaryFocus?.unfocus();
+      if (_isArtworkMorphed && mounted) {
+        setState(() => _isArtworkMorphed = false);
+      }
     }
     widget.controller.animateTo(target, curve: Curves.easeOutCubic);
   }
@@ -427,6 +448,7 @@ class _SlidingPlayerState extends State<SlidingPlayer>
             : 'song-${metadata?.id ?? metadata?.title ?? "unknown"}';
         if (_lastActiveSyncKey != activeSyncKey) {
           _lastActiveSyncKey = activeSyncKey;
+          _isArtworkMorphed = false;
           _SyncRegistry.bumpStart(activeSyncKey, DateTime.now());
           if (!isRadio && sequence != null && sequence.length > 1) {
             _scheduleAdjacentArtPrecache(
@@ -833,6 +855,7 @@ class _SlidingPlayerState extends State<SlidingPlayer>
                               borderRadius: t * 15.0 + 5.0,
                               t: t,
                               interactive: t > 0.85,
+                              forcedMorphed: _isArtworkMorphed,
                               onMorphChanged: (morphed) {
                                 if (mounted && _isArtworkMorphed != morphed) {
                                   setState(() => _isArtworkMorphed = morphed);
@@ -1475,7 +1498,8 @@ class _SlidingPlayerState extends State<SlidingPlayer>
         if (!snapshot.hasData) return const SizedBox(height: 3);
 
         final position = snapshot.data!.$1;
-        final duration = snapshot.data!.$2 ?? Duration.zero;
+        final rawDuration = snapshot.data!.$2 ?? Duration.zero;
+        final duration = audioService.effectiveDuration(rawDuration);
         final isRadio = audioService.isRadioPlaying;
 
         if (isRadio) return const SizedBox.shrink();
@@ -1939,25 +1963,27 @@ class _LivePulseDotState extends State<_LivePulseDot> with SingleTickerProviderS
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Container(
-          width: 8 + (3 * _controller.value),
-          height: 8 + (3 * _controller.value),
-          decoration: BoxDecoration(
-            color: widget.accentColor,
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: widget.accentColor.withOpacity(0.6 * (1.0 - _controller.value)),
-                blurRadius: 6,
-                spreadRadius: 3 * _controller.value,
-              ),
-            ],
-          ),
-        );
-      },
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return Container(
+            width: 8 + (3 * _controller.value),
+            height: 8 + (3 * _controller.value),
+            decoration: BoxDecoration(
+              color: widget.accentColor,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: widget.accentColor.withOpacity(0.6 * (1.0 - _controller.value)),
+                  blurRadius: 6,
+                  spreadRadius: 3 * _controller.value,
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -2289,7 +2315,8 @@ class _PressableArtworkState extends State<_PressableArtwork>
   @override
   void didUpdateWidget(covariant _PressableArtwork oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.forcedMorphed != oldWidget.forcedMorphed && !widget.enabled) {
+    if (widget.forcedMorphed != oldWidget.forcedMorphed &&
+        (!widget.forcedMorphed || !widget.enabled)) {
       _isLockedMorphed = widget.forcedMorphed;
       _ctrl.value = widget.forcedMorphed ? 1.0 : 0.0;
       if (widget.forcedMorphed) {
@@ -2505,26 +2532,7 @@ class _PressableArtworkState extends State<_PressableArtwork>
                       clipBehavior: Clip.antiAlias,
                       child: Container(
                         color: const Color(0xFF121212),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            if (morphProgress > 0.0)
-                              Positioned.fill(
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    gradient: RadialGradient(
-                                      colors: [
-                                        Theme.of(context).primaryColor.withValues(alpha: 0.4 * morphProgress),
-                                        Colors.transparent,
-                                      ],
-                                      radius: 0.8,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            child!,
-                          ],
-                        ),
+                        child: child!,
                       ),
                     ),
                   ),
@@ -2641,8 +2649,12 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const SizedBox(height: 48);
 
-        final position = snapshot.data!.$1;
-        final duration = snapshot.data!.$2;
+        final rawPosition = snapshot.data!.$1;
+        final rawDuration = snapshot.data!.$2;
+        final duration = audioService.effectiveDuration(rawDuration);
+        final position = (duration != Duration.zero && rawPosition > duration)
+            ? duration
+            : rawPosition;
 
         if (isRadio || duration == Duration.zero) {
           final theme = Theme.of(context);
@@ -2730,7 +2742,11 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
                         adjustedVal = maxVal;
                       }
 
-                      audioService.player.seek(Duration(milliseconds: adjustedVal.round()));
+                      audioService.player.seek(
+                        audioService.seekPositionFromDisplay(
+                          Duration(milliseconds: adjustedVal.round()),
+                        ),
+                      );
                       setState(() {
                         _dragValue = null;
                         _lastSeekTime = null;
@@ -2753,7 +2769,7 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  _formatDuration(position),
+                  _formatDuration(Duration(milliseconds: value.round())),
                   style: TextStyle(color: Colors.grey.shade400),
                 ),
                 Text(

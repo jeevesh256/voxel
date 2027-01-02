@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import '../models/song.dart';
@@ -49,17 +50,641 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   }
   // Global list of all radios in the app
   List<RadioStation> allRadios = [];
-  final AudioPlayer _player = AudioPlayer(
+  final AndroidLoudnessEnhancer _loudnessEnhancer = AndroidLoudnessEnhancer();
+  late final AudioPlayer _player = AudioPlayer(
+    audioPipeline: AudioPipeline(
+      androidAudioEffects: [_loudnessEnhancer],
+    ),
     audioLoadConfiguration: const AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
-        minBufferDuration: Duration(seconds: 60),
-        maxBufferDuration: Duration(seconds: 120),
-        bufferForPlaybackDuration: Duration(milliseconds: 500),
-        bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 1000),
+        // Balanced for low wasted bandwidth on live radio while keeping a
+        // steady startup and rebuffer cushion so jittery streams don't stutter.
+        minBufferDuration: Duration(seconds: 20),
+        maxBufferDuration: Duration(seconds: 45),
+        bufferForPlaybackDuration: Duration(milliseconds: 1500),
+        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
         prioritizeTimeOverSizeThresholds: true,
       ),
     ),
   );
+
+  static const MethodChannel _audioTagsChannel =
+      MethodChannel('com.example.voxel/audio_tags');
+  static const String _loudnessCacheKey = 'track_loudness_dbfs_v1';
+  static const String _silenceBoundsCacheKey = 'track_silence_bounds_v2';
+  static const double _targetLoudnessDbfs = -14.0;
+  final Map<String, double> _loudnessCache = {};
+  final Set<String> _measuringLoudness = {};
+  final Map<String, ({int lead, int trail})> _silenceBoundsCache = {};
+  final Set<String> _measuringSilence = {};
+  bool _normalizeVolumeEnabled = false;
+  bool _appInForeground = true;
+  bool _isPrescanningLoudness = false;
+  int _loudnessScanDone = 0;
+  int _loudnessScanTotal = 0;
+  bool _trimSilenceEnabled = false;
+  bool _isPrescanningSilence = false;
+  int _silenceScanDone = 0;
+  int _silenceScanTotal = 0;
+  int? _trimmedTrackIndex;
+  int? _leadingTrimmedTrackIndex;
+  Timer? _trimSilenceTimer;
+  Timer? _fadeOutTimer;
+  bool _gaplessEnabled = true;
+
+  bool get isScanningLoudness =>
+      _isPrescanningLoudness && _loudnessScanTotal > 0;
+  int get loudnessScanDone => _loudnessScanDone;
+  int get loudnessScanTotal => _loudnessScanTotal;
+  bool get isScanningSilence =>
+      _isPrescanningSilence && _silenceScanTotal > 0;
+  int get silenceScanDone => _silenceScanDone;
+  int get silenceScanTotal => _silenceScanTotal;
+  double _targetLinearVolume = 1.0;
+  double _currentAppliedVolume = 1.0;
+  int _fadeToken = 0;
+  bool _isFadingOut = false;
+  bool _isFadingIn = false;
+  int? _lastFadeTrackIndex;
+  int _normApplyToken = 0;
+
+  void _cancelEndOfTrackTimers() {
+    _trimSilenceTimer?.cancel();
+    _trimSilenceTimer = null;
+    _fadeOutTimer?.cancel();
+    _fadeOutTimer = null;
+  }
+
+  Duration leadingOffset([String? trackId]) {
+    if (!_trimSilenceEnabled || isRadioPlaying) return Duration.zero;
+    final id = trackId ?? currentTrack?.id;
+    if (id == null) return Duration.zero;
+    final leadMs = _silenceBoundsCache[id]?.lead ?? 0;
+    return leadMs >= 300 ? Duration(milliseconds: leadMs) : Duration.zero;
+  }
+
+  Duration _trailingOffset(Duration rawDuration, [String? trackId]) {
+    if (!_trimSilenceEnabled || isRadioPlaying) return Duration.zero;
+    final id = trackId ?? currentTrack?.id;
+    if (id == null || rawDuration.inMilliseconds <= 10000) return Duration.zero;
+    final trailMs = _silenceBoundsCache[id]?.trail ?? 0;
+    if (trailMs >= 400 && trailMs < rawDuration.inMilliseconds - 4000) {
+      return Duration(milliseconds: trailMs);
+    }
+    return Duration.zero;
+  }
+
+  Duration effectiveDuration(Duration rawDuration, [String? trackId]) {
+    if (!_trimSilenceEnabled || isRadioPlaying) return rawDuration;
+    final id = trackId ?? currentTrack?.id;
+    if (id == null || rawDuration.inMilliseconds <= 10000) return rawDuration;
+    final lead = leadingOffset(id);
+    final trail = _trailingOffset(rawDuration, id);
+    final totalTrim = lead + trail;
+    if (totalTrim.inMilliseconds > 0 &&
+        totalTrim.inMilliseconds < rawDuration.inMilliseconds - 4000) {
+      return rawDuration - totalTrim;
+    }
+    return rawDuration;
+  }
+
+  Duration displayPosition(Duration rawPosition, Duration rawDuration, [String? trackId]) {
+    final eff = effectiveDuration(rawDuration, trackId);
+    if (eff == Duration.zero) return rawPosition;
+    final lead = leadingOffset(trackId);
+    final adjusted = rawPosition - lead;
+    if (adjusted < Duration.zero) return Duration.zero;
+    if (adjusted > eff) return eff;
+    return adjusted;
+  }
+
+  Duration seekPositionFromDisplay(Duration displayPos, [String? trackId]) {
+    final lead = leadingOffset(trackId);
+    final target = displayPos + lead;
+    return target < Duration.zero ? Duration.zero : target;
+  }
+
+  void _maybeSkipLeadingSilence({Duration? knownPosition, int? trackIndex}) {
+    if (!_trimSilenceEnabled || _currentRadioStation != null) return;
+    final idx = trackIndex ?? _player.currentIndex;
+    final trackId = currentTrack?.id;
+    if (idx == null || trackId == null) return;
+    if (_leadingTrimmedTrackIndex == idx) return;
+
+    final lead = leadingOffset(trackId);
+    if (lead <= Duration.zero) return;
+
+    final pos = knownPosition ?? _player.position;
+    if (pos < lead - const Duration(milliseconds: 150)) {
+      _leadingTrimmedTrackIndex = idx;
+      if (DebugTracer.instance.enabled) {
+        DebugTracer.instance.log(
+          'TRIM',
+          'skipping ${lead.inMilliseconds}ms leading silence on "${currentTrack?.title ?? ""}"',
+        );
+      }
+      unawaited(_player.seek(lead).catchError((_) {}));
+    } else {
+      _leadingTrimmedTrackIndex = idx;
+    }
+  }
+
+  void _scheduleEndOfTrackTimers({Duration? knownPosition}) {
+    _cancelEndOfTrackTimers();
+    if (_currentRadioStation != null || !_player.playing) return;
+    if (!_trimSilenceEnabled && !_gaplessEnabled) return;
+
+    final dur = _player.duration;
+    final idx = _player.currentIndex;
+    final trackId = currentTrack?.id;
+    if (dur == null || idx == null || trackId == null || dur.inMilliseconds <= 10000) {
+      return;
+    }
+
+    final currentPos = knownPosition ?? _player.position;
+    final trail = _trailingOffset(dur, trackId);
+    final effectiveEnd = dur - trail;
+    final hasValidTrim = trail > Duration.zero;
+    // Re-arm trim if the user seeked back before the silent tail.
+    if (currentPos < effectiveEnd && _trimmedTrackIndex == idx) {
+      _trimmedTrackIndex = null;
+    }
+    final remaining = effectiveEnd - currentPos;
+    if (remaining <= Duration.zero) {
+      if (hasValidTrim && _trimmedTrackIndex != idx) {
+        _trimmedTrackIndex = idx;
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'TRIM',
+            'immediate skip ${trail.inMilliseconds}ms on "${currentTrack?.title ?? ""}" pos=${currentPos.inMilliseconds}ms end=${effectiveEnd.inMilliseconds}ms hasNext=${_player.hasNext}',
+          );
+        }
+        if (_player.loopMode == LoopMode.one) {
+          unawaited(_player.seek(leadingOffset(trackId)).catchError((_) {}));
+        } else if (_player.hasNext) {
+          unawaited(skipToNext().catchError((_) {}));
+        }
+      }
+      return;
+    }
+
+    if (_gaplessEnabled && _player.loopMode != LoopMode.one) {
+      const fadeLead = Duration(milliseconds: 1200);
+      final fadeDelay = remaining > fadeLead ? remaining - fadeLead : Duration.zero;
+      final fadeDur = remaining > fadeLead ? fadeLead : remaining;
+      _fadeOutTimer = Timer(fadeDelay, () {
+        if (_currentRadioStation != null ||
+            !_player.playing ||
+            _player.currentIndex != idx ||
+            !_gaplessEnabled) {
+          return;
+        }
+        _isFadingOut = true;
+        _fadeVolumeTo(0.0, fadeDur);
+      });
+    }
+
+    if (hasValidTrim) {
+      if (DebugTracer.instance.enabled) {
+        DebugTracer.instance.log(
+          'TRIM',
+          'scheduled skip in ${remaining.inMilliseconds}ms on "${currentTrack?.title ?? ""}" (pos=${currentPos.inMilliseconds}ms, end=${effectiveEnd.inMilliseconds}ms, trail=${trail.inMilliseconds}ms, hasNext=${_player.hasNext})',
+        );
+      }
+      _trimSilenceTimer = Timer(remaining, () {
+        if (_currentRadioStation != null ||
+            !_player.playing ||
+            _player.currentIndex != idx ||
+            !_trimSilenceEnabled ||
+            _trimmedTrackIndex == idx) {
+          return;
+        }
+        _trimmedTrackIndex = idx;
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'TRIM',
+            'skipped ${trail.inMilliseconds}ms trailing silence on "${currentTrack?.title ?? ""}" at ${_player.position.inMilliseconds}ms / ${dur.inMilliseconds}ms',
+          );
+        }
+        if (_player.loopMode == LoopMode.one) {
+          unawaited(_player.seek(leadingOffset(trackId)).catchError((_) {}));
+        } else if (_player.hasNext) {
+          unawaited(skipToNext().catchError((_) {}));
+        }
+      });
+    }
+  }
+
+  Future<void> setTrimSilence(bool enabled) async {
+    _trimSilenceEnabled = enabled;
+    _trimmedTrackIndex = null;
+    _leadingTrimmedTrackIndex = null;
+    if (enabled) {
+      final offline = _playlists['offline'];
+      if (offline != null && offline.isNotEmpty) {
+        unawaited(_prescanSilenceBoundsInBackground(offline));
+      }
+      final current = currentTrack;
+      if (current != null &&
+          !current.id.startsWith('http://') &&
+          !current.id.startsWith('https://')) {
+        unawaited(_ensureSilenceBoundsMeasured(current.id));
+      }
+    }
+    _scheduleEndOfTrackTimers();
+    notifyListeners();
+  }
+
+  Future<({int lead, int trail})?> _invokeMeasureSilenceBounds(String path) async {
+    try {
+      final raw = await _audioTagsChannel.invokeMapMethod<String, dynamic>(
+        'measureSilenceBounds',
+        {'filePath': path},
+      );
+      if (raw == null) return null;
+      final lead = (raw['lead'] is num) ? (raw['lead'] as num).toInt() : 0;
+      final trail = (raw['trail'] is num) ? (raw['trail'] as num).toInt() : 0;
+      return (lead: lead < 0 ? 0 : lead, trail: trail < 0 ? 0 : trail);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _ensureSilenceBoundsMeasured(String path) async {
+    if (_silenceBoundsCache.containsKey(path) ||
+        _measuringSilence.contains(path)) {
+      return;
+    }
+    _measuringSilence.add(path);
+    try {
+      final bounds = await _invokeMeasureSilenceBounds(path);
+      if (bounds != null) {
+        _silenceBoundsCache[path] = bounds;
+        unawaited(_saveSilenceBoundsCache());
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'TRIM',
+            'measured lead=${bounds.lead}ms trail=${bounds.trail}ms for $path',
+          );
+        }
+        if (currentTrack?.id == path && _trimSilenceEnabled) {
+          _scheduleEndOfTrackTimers();
+          notifyListeners();
+        }
+      }
+    } catch (_) {
+    } finally {
+      _measuringSilence.remove(path);
+    }
+  }
+
+  Future<void> _saveSilenceBoundsCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final serialized = <String, dynamic>{};
+      _silenceBoundsCache.forEach((k, v) {
+        serialized[k] = {'l': v.lead, 't': v.trail};
+      });
+      await prefs.setString(_silenceBoundsCacheKey, json.encode(serialized));
+    } catch (_) {}
+  }
+
+  void setAppInForeground(bool inForeground) {
+    if (_appInForeground == inForeground) return;
+    _appInForeground = inForeground;
+    // Resume paused background prescans once the user returns to the app.
+    if (inForeground) {
+      final offline = _playlists['offline'];
+      if (offline != null && offline.isNotEmpty) {
+        if (_normalizeVolumeEnabled) {
+          unawaited(_prescanLoudnessInBackground(offline));
+        }
+        if (_trimSilenceEnabled) {
+          unawaited(_prescanSilenceBoundsInBackground(offline));
+        }
+      }
+    }
+  }
+
+  Future<void> _prescanSilenceBoundsInBackground(List<File> files) async {
+    if (!_trimSilenceEnabled || _isPrescanningSilence || !_appInForeground) return;
+    final pending = files
+        .where((f) =>
+            !_silenceBoundsCache.containsKey(f.path) &&
+            !_measuringSilence.contains(f.path))
+        .toList();
+    if (pending.isEmpty) return;
+
+    _isPrescanningSilence = true;
+    _silenceScanDone = 0;
+    _silenceScanTotal = pending.length;
+    notifyListeners();
+
+    var newlyMeasured = 0;
+    try {
+      for (final file in pending) {
+        if (!_trimSilenceEnabled || !_appInForeground) break;
+        final path = file.path;
+        if (!_silenceBoundsCache.containsKey(path) &&
+            !_measuringSilence.contains(path)) {
+          _measuringSilence.add(path);
+          try {
+            final bounds = await _invokeMeasureSilenceBounds(path);
+            if (bounds != null) {
+              _silenceBoundsCache[path] = bounds;
+              newlyMeasured++;
+            }
+          } catch (_) {
+          } finally {
+            _measuringSilence.remove(path);
+          }
+        }
+        _silenceScanDone++;
+        // Throttle UI notifications so scanning doesn't spam full-tree rebuilds.
+        if (_silenceScanDone == 1 ||
+            _silenceScanDone == _silenceScanTotal ||
+            _silenceScanDone % 3 == 0) {
+          notifyListeners();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 280));
+      }
+      if (newlyMeasured > 0) {
+        await _saveSilenceBoundsCache();
+      }
+    } finally {
+      _isPrescanningSilence = false;
+      _silenceScanDone = 0;
+      _silenceScanTotal = 0;
+      notifyListeners();
+    }
+  }
+
+  Future<void> setGaplessPlayback(bool enabled) async {
+    _gaplessEnabled = enabled;
+    if (!enabled) {
+      _fadeToken++;
+      _isFadingOut = false;
+      try {
+        await _setPlayerVolumeTracked(_targetLinearVolume);
+      } catch (_) {}
+    }
+    _scheduleEndOfTrackTimers();
+  }
+
+  Future<void> _setPlayerVolumeTracked(double v) async {
+    final clamped = v.clamp(0.0, 1.0);
+    _currentAppliedVolume = clamped;
+    await _player.setVolume(clamped);
+  }
+
+  /// Smooth perceptual volume ramp driven by a Stopwatch so dropped frames
+  /// never stretch the fade. Uses a logarithmic-feeling power curve similar
+  /// to Android's audio focus fade/duck transitions.
+  void _fadeVolumeTo(
+    double target,
+    Duration duration, {
+    double? from,
+    bool followTargetVolume = false,
+  }) {
+    final token = ++_fadeToken;
+    final startVol = (from ?? _currentAppliedVolume).clamp(0.0, 1.0);
+    final initialEndVol = target.clamp(0.0, 1.0);
+    final totalMs = duration.inMilliseconds;
+    _isFadingIn = initialEndVol > startVol;
+    if (totalMs <= 30 || (initialEndVol - startVol).abs() < 0.005) {
+      _isFadingIn = false;
+      if (initialEndVol > 0.0) _isFadingOut = false;
+      unawaited(_setPlayerVolumeTracked(initialEndVol).catchError((_) {}));
+      return;
+    }
+
+    const tick = Duration(milliseconds: 35);
+    final sw = Stopwatch()..start();
+    unawaited(() async {
+      while (true) {
+        if (token != _fadeToken) return;
+        final t = (sw.elapsedMilliseconds / totalMs).clamp(0.0, 1.0);
+        // When fading in, dynamically track _targetLinearVolume so async
+        // loudness normalization never snaps or jumps mid-fade.
+        final endVol = (followTargetVolume ? _targetLinearVolume : initialEndVol)
+            .clamp(0.0, 1.0);
+        final double v;
+        if (endVol >= startVol) {
+          final shaped = 1.0 - math.pow(1.0 - t, 2.2).toDouble();
+          v = startVol + (endVol - startVol) * shaped;
+        } else {
+          final shaped = math.pow(1.0 - t, 2.2).toDouble();
+          v = endVol + (startVol - endVol) * shaped;
+        }
+        try {
+          await _setPlayerVolumeTracked(v);
+        } catch (_) {
+          if (token == _fadeToken) _isFadingIn = false;
+          return;
+        }
+        if (t >= 1.0) break;
+        await Future<void>.delayed(tick);
+      }
+      if (token == _fadeToken) {
+        _isFadingIn = false;
+        if (target > 0.0) _isFadingOut = false;
+      }
+    }());
+  }
+
+  Future<void> setNormalizeVolume(bool enabled) async {
+    _normalizeVolumeEnabled = enabled;
+    await _applyNormalizationForCurrentTrack();
+    if (enabled) {
+      final offline = _playlists['offline'];
+      if (offline != null && offline.isNotEmpty) {
+        unawaited(_prescanLoudnessInBackground(offline));
+      }
+    }
+  }
+
+  /// Quietly pre-measures uncached local tracks one at a time in the background
+  /// so per-track volume normalization applies instantly on first play.
+  Future<void> _prescanLoudnessInBackground(List<File> files) async {
+    if (!_normalizeVolumeEnabled || _isPrescanningLoudness || !_appInForeground) return;
+    final pending = files
+        .where((f) =>
+            !_loudnessCache.containsKey(f.path) &&
+            !_measuringLoudness.contains(f.path))
+        .toList();
+    if (pending.isEmpty) return;
+
+    _isPrescanningLoudness = true;
+    _loudnessScanDone = 0;
+    _loudnessScanTotal = pending.length;
+    notifyListeners();
+
+    var newlyMeasured = 0;
+    try {
+      for (final file in pending) {
+        if (!_normalizeVolumeEnabled || !_appInForeground) break;
+        final path = file.path;
+        if (!_loudnessCache.containsKey(path) &&
+            !_measuringLoudness.contains(path)) {
+          _measuringLoudness.add(path);
+          try {
+            final dbfs = await _audioTagsChannel.invokeMethod<double>(
+              'measureLoudness',
+              {'filePath': path},
+            );
+            if (dbfs != null) {
+              _loudnessCache[path] = dbfs;
+              newlyMeasured++;
+              if (currentTrack?.id == path && _normalizeVolumeEnabled) {
+                unawaited(_applyNormalizationForCurrentTrack());
+              }
+            }
+          } catch (_) {
+          } finally {
+            _measuringLoudness.remove(path);
+          }
+        }
+        _loudnessScanDone++;
+        if (_loudnessScanDone == 1 ||
+            _loudnessScanDone == _loudnessScanTotal ||
+            _loudnessScanDone % 3 == 0) {
+          notifyListeners();
+        }
+        // Longer yield between tracks keeps background CPU & battery usage low.
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      if (newlyMeasured > 0) {
+        await _saveLoudnessCache();
+      }
+    } finally {
+      _isPrescanningLoudness = false;
+      _loudnessScanDone = 0;
+      _loudnessScanTotal = 0;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _initNormalizeVolume() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_loudnessCacheKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = json.decode(raw) as Map<String, dynamic>;
+        decoded.forEach((k, v) {
+          if (v is num) _loudnessCache[k] = v.toDouble();
+        });
+      }
+      final rawSilence = prefs.getString(_silenceBoundsCacheKey);
+      if (rawSilence != null && rawSilence.isNotEmpty) {
+        final decoded = json.decode(rawSilence) as Map<String, dynamic>;
+        decoded.forEach((k, v) {
+          if (v is Map) {
+            final l = v['l'] is num ? (v['l'] as num).toInt() : 0;
+            final t = v['t'] is num ? (v['t'] as num).toInt() : 0;
+            _silenceBoundsCache[k] = (
+              lead: l < 0 ? 0 : l,
+              trail: t < 0 ? 0 : t,
+            );
+          }
+        });
+      }
+      _normalizeVolumeEnabled = prefs.getBool('normalize_volume') ?? false;
+      _trimSilenceEnabled = prefs.getBool('trim_silence') ?? false;
+      _gaplessEnabled = prefs.getBool('gapless_playback') ?? true;
+      await _applyNormalizationForCurrentTrack();
+    } catch (_) {}
+  }
+
+  Future<void> _saveLoudnessCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_loudnessCacheKey, json.encode(_loudnessCache));
+    } catch (_) {}
+  }
+
+  Future<void> _applyNormalizationForCurrentTrack() async {
+    final token = ++_normApplyToken;
+    try {
+      if (!_normalizeVolumeEnabled || isRadioPlaying) {
+        _targetLinearVolume = 1.0;
+        if (!_isFadingOut && !_isFadingIn) await _setPlayerVolumeTracked(1.0);
+        await _loudnessEnhancer.setTargetGain(0.0);
+        await _loudnessEnhancer.setEnabled(false);
+        return;
+      }
+
+      final track = currentTrack;
+      if (track == null || track.id.startsWith('http://') || track.id.startsWith('https://')) {
+        _targetLinearVolume = 1.0;
+        if (!_isFadingOut && !_isFadingIn) await _setPlayerVolumeTracked(1.0);
+        await _loudnessEnhancer.setTargetGain(0.0);
+        await _loudnessEnhancer.setEnabled(false);
+        return;
+      }
+
+      final filePath = track.id;
+      double? dbfs = _loudnessCache[filePath];
+      if (dbfs == null) {
+        if (_measuringLoudness.contains(filePath)) return;
+        _measuringLoudness.add(filePath);
+        try {
+          dbfs = await _audioTagsChannel.invokeMethod<double>(
+            'measureLoudness',
+            {'filePath': filePath},
+          );
+          if (dbfs != null) {
+            _loudnessCache[filePath] = dbfs;
+            unawaited(_saveLoudnessCache());
+          }
+        } catch (e) {
+          debugPrint('Loudness measure error for $filePath: $e');
+        } finally {
+          _measuringLoudness.remove(filePath);
+        }
+      }
+
+      if (token != _normApplyToken || !_normalizeVolumeEnabled || currentTrack?.id != filePath) {
+        return;
+      }
+      if (dbfs == null) {
+        _targetLinearVolume = 1.0;
+        if (!_isFadingOut && !_isFadingIn) await _setPlayerVolumeTracked(1.0);
+        await _loudnessEnhancer.setTargetGain(0.0);
+        await _loudnessEnhancer.setEnabled(false);
+        return;
+      }
+
+      final gainDb = (_targetLoudnessDbfs - dbfs).clamp(-12.0, 4.0);
+      if (gainDb < 0) {
+        // Loud track: attenuate cleanly via linear player volume (zero distortion).
+        final linearVol = math.pow(10.0, gainDb / 20.0).toDouble().clamp(0.15, 1.0);
+        _targetLinearVolume = linearVol;
+        await _loudnessEnhancer.setTargetGain(0.0);
+        await _loudnessEnhancer.setEnabled(false);
+        if (!_isFadingOut && !_isFadingIn) await _setPlayerVolumeTracked(linearVol);
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'NORM',
+            'track="${track.title}" dbfs=${dbfs.toStringAsFixed(1)} gain=${gainDb.toStringAsFixed(1)}dB vol=${linearVol.toStringAsFixed(2)}',
+          );
+        }
+      } else {
+        // Quiet track: gently boost via Android LoudnessEnhancer (just_audio multiplies by 1000).
+        _targetLinearVolume = 1.0;
+        if (!_isFadingOut && !_isFadingIn) await _setPlayerVolumeTracked(1.0);
+        await _loudnessEnhancer.setTargetGain(gainDb / 10.0);
+        await _loudnessEnhancer.setEnabled(gainDb > 0.1);
+        if (DebugTracer.instance.enabled) {
+          DebugTracer.instance.log(
+            'NORM',
+            'track="${track.title}" dbfs=${dbfs.toStringAsFixed(1)} boost=+${gainDb.toStringAsFixed(1)}dB',
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('Normalize volume update skipped: $e');
+    }
+  }
   final Map<String, List<File>> _playlists = {
     'liked': [],
     'offline': [],
@@ -125,6 +750,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   Timer? _notifyDebounceTimer;
   Timer? _registerPlayTimer;
   Timer? _passiveTraceTimer;
+  Timer? _radioRetryTimer;
+  int _radioRetryCount = 0;
+  static const int _maxRadioRetries = 2;
   Duration? _traceLastPos;
   int? _traceLastIdx;
 
@@ -192,6 +820,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     initOfflineFiles();
     _loadLikedTracks();
     _loadRecentlyPlayed();
+    _initNormalizeVolume();
 
     // Track active song when index changes
     // Also reset the position tracker so the new track starts accumulating from zero
@@ -221,14 +850,103 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
           });
         }
 
+        final prevFadeIdx = _lastFadeTrackIndex;
+        _lastFadeTrackIndex = index;
+        _trimmedTrackIndex = null;
+        _leadingTrimmedTrackIndex = null;
+        _isFadingOut = false;
+
         _scheduleNotifyListeners();
         JustAudioBackground.refreshNotificationState();
+        if (_normalizeVolumeEnabled) {
+          unawaited(_applyNormalizationForCurrentTrack());
+        }
+        if (_trimSilenceEnabled &&
+            media != null &&
+            _currentRadioStation == null &&
+            !media.id.startsWith('http://') &&
+            !media.id.startsWith('https://')) {
+          if (DebugTracer.instance.enabled) {
+            final cached = _silenceBoundsCache[media.id];
+            DebugTracer.instance.log(
+              'TRIM',
+              'track="${media.title}" enabled=true cached=${cached != null ? "lead=${cached.lead}ms,trail=${cached.trail}ms" : "unmeasured"}',
+            );
+          }
+          unawaited(_ensureSilenceBoundsMeasured(media.id));
+        } else if (DebugTracer.instance.enabled && media != null && _currentRadioStation == null) {
+          DebugTracer.instance.log(
+            'TRIM',
+            'track="${media.title}" enabled=$_trimSilenceEnabled',
+          );
+        }
+        final lead = (_trimSilenceEnabled && _currentRadioStation == null)
+            ? leadingOffset(media?.id)
+            : Duration.zero;
+        if (_currentRadioStation == null && _player.playing) {
+          _maybeSkipLeadingSilence(knownPosition: Duration.zero, trackIndex: index);
+          _scheduleEndOfTrackTimers(knownPosition: lead);
+        }
+        if (_gaplessEnabled &&
+            prevFadeIdx != null &&
+            prevFadeIdx != index &&
+            _currentRadioStation == null &&
+            _player.playing) {
+          // Smooth Android-style fade-in from 0.0 up to the normalized target volume.
+          _fadeVolumeTo(
+            _targetLinearVolume,
+            const Duration(milliseconds: 600),
+            from: 0.0,
+            followTargetVolume: true,
+          );
+        } else if (!_gaplessEnabled) {
+          _fadeToken++;
+          unawaited(_setPlayerVolumeTracked(_targetLinearVolume).catchError((_) {}));
+        }
       }
     });
 
     _player.shuffleModeEnabledStream.listen((enabled) {
       notifyListeners();
     });
+
+    // Reset radio retry counter once a live stream is playing steadily again,
+    // and keep end-of-track trim/fade timers synced on play/pause/ready/seek.
+    _player.playerStateStream.listen((state) {
+      if (_currentRadioStation != null &&
+          state.playing &&
+          state.processingState == ProcessingState.ready) {
+        _radioWasPlaying = true;
+        _radioRetryCount = 0;
+        _radioRetryTimer?.cancel();
+      }
+      if (_currentRadioStation == null &&
+          state.playing &&
+          state.processingState == ProcessingState.ready) {
+        _maybeSkipLeadingSilence();
+        _scheduleEndOfTrackTimers();
+      } else if (!state.playing ||
+          state.processingState == ProcessingState.idle ||
+          state.processingState == ProcessingState.completed) {
+        _cancelEndOfTrackTimers();
+        if (_isFadingOut) {
+          _fadeToken++;
+          _isFadingOut = false;
+          unawaited(_setPlayerVolumeTracked(_targetLinearVolume).catchError((_) {}));
+        }
+      }
+    });
+
+    // Gentle auto-reconnect when a live radio stream drops mid-playback.
+    _player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {
+        final station = _currentRadioStation;
+        if (station == null || !_radioWasPlaying) return;
+        debugPrint('Radio stream error for ${station.name}: $error');
+        _scheduleRadioReconnect(station);
+      },
+    );
 
     // Accumulate actual listening duration for the active song or radio station.
     // lastPos is declared above so currentIndexStream can reset it on track change.
@@ -237,6 +955,13 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     // eating fractional time (the root cause of "0 mins" showing despite listening).
     _player.positionStream.listen((pos) {
       if (_player.playing) {
+        // Re-sync end-of-track trim/fade timers on seek/jump or if not yet scheduled.
+        if (_currentRadioStation == null) {
+          final jumped = (pos - lastPos).abs().inMilliseconds > 1500;
+          if (jumped || (_trimSilenceTimer == null && _fadeOutTimer == null)) {
+            _scheduleEndOfTrackTimers(knownPosition: pos);
+          }
+        }
         if (pos > lastPos) {
           final deltaMs = (pos - lastPos).inMilliseconds;
           final deltaSeconds = deltaMs ~/ 1000; // whole seconds only
@@ -861,6 +1586,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
         _cleanupPlayedNextUpSongs();
         _scheduleNotifyListeners();
         JustAudioBackground.refreshNotificationState();
+        if (_normalizeVolumeEnabled) {
+          unawaited(_applyNormalizationForCurrentTrack());
+        }
       }
     });
   }
@@ -926,6 +1654,12 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     
     _playlists['offline'] = sortedFiles;
     _hydrateFilesInBackground(sortedFiles);
+    if (_normalizeVolumeEnabled) {
+      unawaited(_prescanLoudnessInBackground(sortedFiles));
+    }
+    if (_trimSilenceEnabled) {
+      unawaited(_prescanSilenceBoundsInBackground(sortedFiles));
+    }
     
     // If currently playing offline, update the queue
     if (_currentPlaylistId == 'offline') {
@@ -1242,17 +1976,21 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
   }
 
   Future<void> skipToNext() {
-    DebugTracer.instance.log('SKIP', 'skipToNext from idx=${_player.currentIndex}');
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log('SKIP', 'skipToNext from idx=${_player.currentIndex}');
+    }
     return _player.seekToNext();
   }
 
   Future<void> skipToPrevious() async {
-    DebugTracer.instance.log(
-      'SKIP',
-      'skipToPrevious from idx=${_player.currentIndex} pos=${_player.position.inMilliseconds}ms',
-    );
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'SKIP',
+        'skipToPrevious from idx=${_player.currentIndex} pos=${_player.position.inMilliseconds}ms',
+      );
+    }
     if (_player.position.inSeconds > 3 || !_player.hasPrevious) {
-      await _player.seek(Duration.zero);
+      await _player.seek(leadingOffset());
     } else {
       await _player.seekToPrevious();
     }
@@ -1264,8 +2002,10 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     final len = seq.length;
     final loopMode = _player.loopMode;
     if (loopMode == LoopMode.one) {
-      DebugTracer.instance.log('SKIP', 'skipBy($offset) loopOne -> restart');
-      await _player.seek(Duration.zero);
+      if (DebugTracer.instance.enabled) {
+        DebugTracer.instance.log('SKIP', 'skipBy($offset) loopOne -> restart');
+      }
+      await _player.seek(leadingOffset());
       return;
     }
 
@@ -1286,10 +2026,12 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
     _pendingSkipTargetIndex = target;
     _pendingSkipTimestamp = now;
-    DebugTracer.instance.log(
-      'SKIP',
-      'skipBy($offset) base=$baseIndex -> target=$target',
-    );
+    if (DebugTracer.instance.enabled) {
+      DebugTracer.instance.log(
+        'SKIP',
+        'skipBy($offset) base=$baseIndex -> target=$target',
+      );
+    }
     await _player.seek(Duration.zero, index: target);
   }
 
@@ -1497,6 +2239,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
       if (_currentRadioStation != null) {
         // If a radio station was active, stop it, clear the queue, and start playing the queued song immediately
+        _radioRetryTimer?.cancel();
+        _radioRetryCount = 0;
+        _radioWasPlaying = false;
         await _player.stop();
         _currentRadioStation = null;
         _isCustomShuffling = false;
@@ -1589,6 +2334,9 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
       if (_currentRadioStation != null) {
         // If a radio station was active, stop it, clear the queue, and start playing the queued song immediately
+        _radioRetryTimer?.cancel();
+        _radioRetryCount = 0;
+        _radioWasPlaying = false;
         await _player.stop();
         _currentRadioStation = null;
         _isCustomShuffling = false;
@@ -1785,31 +2533,47 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
     }
   }
 
+  void _syncPlaylistHandlerFromLiveSequence() {
+    final currentQueueSongs = _playlist.sequence.map((src) {
+      final item = src.tag as MediaItem?;
+      return Song(
+        id: item?.id ?? '',
+        title: item?.title ?? 'Unknown',
+        artist: item?.artist ?? 'Unknown Artist',
+        album: item?.album ?? '',
+        filePath: item?.id ?? '',
+        duration: item?.duration ?? Duration.zero,
+        albumArt: (item != null && item.artUri != null)
+            ? (item.artUri!.scheme == 'file'
+                ? item.artUri!.toFilePath()
+                : item.artUri!.toString())
+            : '',
+      );
+    }).toList();
+    _playlistHandler.updateQueue(
+      currentQueueSongs,
+      playlistContext: _currentPlaylistId,
+    );
+  }
+
+  AudioSource _cloneAudioSource(IndexedAudioSource src) {
+    final item = src.tag as MediaItem?;
+    if (item == null || item.id.isEmpty) return src;
+    return _buildAudioSource(item.id, item);
+  }
+
   @override
   Future<void> clearQueue() async {
     try {
       _nextUpQueue.clear();
 
       final currentIndex = _player.currentIndex ?? 0;
-      // Remove all items after currentIndex from _playlist
-      for (int i = _playlist.length - 1; i > currentIndex; i--) {
-        await _playlist.removeAt(i);
+      // Remove all items after currentIndex in a single atomic timeline op.
+      if (currentIndex + 1 < _playlist.length) {
+        await _playlist.removeRange(currentIndex + 1, _playlist.length);
       }
 
-      // Sync updated queue back to _playlistHandler
-      final currentQueueSongs = _playlist.sequence.map((source) {
-        final mediaItem = source.tag as MediaItem?;
-        return Song(
-          id: mediaItem?.id ?? '',
-          filePath: mediaItem?.id ?? '',
-          title: mediaItem?.title ?? 'Unknown',
-          artist: mediaItem?.artist ?? 'Unknown Artist',
-          album: mediaItem?.album ?? '',
-          duration: mediaItem?.duration ?? Duration.zero,
-        );
-      }).toList();
-
-      _playlistHandler.updateQueue(currentQueueSongs, playlistContext: _currentPlaylistId);
+      _syncPlaylistHandlerFromLiveSequence();
       notifyListeners();
     } catch (e) {
       debugPrint('Error clearing queue: $e');
@@ -1898,16 +2662,23 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
   Stream<MediaItem?> get currentMediaStream => _currentMediaSubject.stream;
 
+  bool _isTogglingShuffle = false;
+
   Future<void> toggleShuffle() async {
+    if (_isTogglingShuffle) return;
+    _isTogglingShuffle = true;
     try {
       _isCustomShuffling = !_isCustomShuffling;
       notifyListeners();
 
-      // Ensure native shuffle is off since we'll physically shuffle the sequence
-      await _player.setShuffleModeEnabled(false);
+      // Avoid redundant platform call when native shuffle is already disabled.
+      if (_player.shuffleModeEnabled) {
+        await _player.setShuffleModeEnabled(false);
+      }
 
       final sequence = _playlist.sequence;
       final currentIndex = _player.currentIndex ?? 0;
+      if (currentIndex < 0 || currentIndex >= sequence.length) return;
 
       if (_isCustomShuffling && sequence.length > 2) {
         if (_unshuffledTrackIds.isEmpty) {
@@ -1916,48 +2687,50 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
               .where((id) => id.isNotEmpty)
               .toList();
         }
-        // Physical shuffle: randomly rearrange all songs AFTER the current playing song
-        final random = math.Random();
-        final itemsToShuffle = sequence.length - (currentIndex + 1);
-        if (itemsToShuffle > 1) {
-          for (int i = 0; i < itemsToShuffle; i++) {
-            final sourceIdx = currentIndex + 1 + i;
-            final destIdx = currentIndex + 1 + random.nextInt(itemsToShuffle);
-            if (sourceIdx != destIdx) {
-              await _playlist.move(sourceIdx, destIdx);
-            }
-          }
+        // Shuffle all songs AFTER the current playing song in memory, then
+        // apply in a single removeRange + addAll batch (2 ExoPlayer ops total
+        // instead of N individual move() calls that cause playback stutters).
+        final afterStart = currentIndex + 1;
+        if (sequence.length - afterStart > 1) {
+          final tail = sequence
+              .sublist(afterStart)
+              .map(_cloneAudioSource)
+              .toList()
+            ..shuffle(math.Random());
+          await _playlist.removeRange(afterStart, sequence.length);
+          await _playlist.addAll(tail);
         }
       } else if (!_isCustomShuffling &&
           _unshuffledTrackIds.isNotEmpty &&
           sequence.length > 1) {
         // Restore full playlist order across the entire queue (before & after
         // the current track) while keeping manual "Next Up" items right after
-        // the current track.
+        // the current track, using at most 2 atomic batch updates.
         final currentItemId =
             (sequence[currentIndex].tag as MediaItem?)?.id ?? '';
         final currentOrigPos = _unshuffledTrackIds.indexOf(currentItemId);
         final origLen = _unshuffledTrackIds.length;
 
-        final manualNextUpIds = <String>[];
-        final beforeItems = <(int rank, String id)>[];
-        final afterItems = <(int rank, String id)>[];
+        final manualNextUp = <IndexedAudioSource>[];
+        final beforeItems = <(int rank, IndexedAudioSource source)>[];
+        final afterItems = <(int rank, IndexedAudioSource source)>[];
 
         for (int i = 0; i < sequence.length; i++) {
           if (i == currentIndex) continue;
-          final tag = sequence[i].tag as MediaItem?;
+          final source = sequence[i];
+          final tag = source.tag as MediaItem?;
           final id = tag?.id ?? '';
           if (tag?.album == 'Next Up') {
-            manualNextUpIds.add(id);
+            manualNextUp.add(source);
             continue;
           }
           final rawPos = _unshuffledTrackIds.indexOf(id);
           if (rawPos == -1) {
-            afterItems.add((origLen + i, id));
+            afterItems.add((origLen + i, source));
           } else if (currentOrigPos != -1 && rawPos < currentOrigPos) {
-            beforeItems.add((rawPos, id));
+            beforeItems.add((rawPos, source));
           } else {
-            afterItems.add((rawPos, id));
+            afterItems.add((rawPos, source));
           }
         }
 
@@ -1966,48 +2739,56 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
 
         final desiredBefore = [for (final item in beforeItems) item.$2];
         final desiredAfter = [
-          ...manualNextUpIds,
+          ...manualNextUp,
           for (final item in afterItems) item.$2,
         ];
 
-        // 1. Place all tracks that belong before the current track at 0..B-1.
-        for (int targetPos = 0; targetPos < desiredBefore.length; targetPos++) {
-          final targetId = desiredBefore[targetPos];
-          final liveSeq = _playlist.sequence;
-          int foundIdx = -1;
-          for (int j = targetPos; j < liveSeq.length; j++) {
-            if (((liveSeq[j].tag as MediaItem?)?.id ?? '') == targetId) {
-              foundIdx = j;
+        final afterStart = currentIndex + 1;
+        bool afterChanged = desiredAfter.length != (sequence.length - afterStart);
+        if (!afterChanged) {
+          for (int i = 0; i < desiredAfter.length; i++) {
+            if (!identical(desiredAfter[i], sequence[afterStart + i])) {
+              afterChanged = true;
               break;
             }
           }
-          if (foundIdx != -1 && foundIdx != targetPos) {
-            await _playlist.move(foundIdx, targetPos);
+        }
+        if (afterChanged) {
+          final clonedAfter = desiredAfter.map(_cloneAudioSource).toList();
+          if (afterStart < sequence.length) {
+            await _playlist.removeRange(afterStart, sequence.length);
+          }
+          if (clonedAfter.isNotEmpty) {
+            await _playlist.addAll(clonedAfter);
           }
         }
 
-        // 2. Current track is now at index desiredBefore.length; place after items.
-        final afterStart = desiredBefore.length + 1;
-        for (int offset = 0; offset < desiredAfter.length; offset++) {
-          final targetId = desiredAfter[offset];
-          final targetPos = afterStart + offset;
-          final liveSeq = _playlist.sequence;
-          int foundIdx = -1;
-          for (int j = targetPos; j < liveSeq.length; j++) {
-            if (((liveSeq[j].tag as MediaItem?)?.id ?? '') == targetId) {
-              foundIdx = j;
+        bool beforeChanged = desiredBefore.length != currentIndex;
+        if (!beforeChanged) {
+          for (int i = 0; i < desiredBefore.length; i++) {
+            if (!identical(desiredBefore[i], sequence[i])) {
+              beforeChanged = true;
               break;
             }
           }
-          if (foundIdx != -1 && foundIdx != targetPos) {
-            await _playlist.move(foundIdx, targetPos);
+        }
+        if (beforeChanged) {
+          final clonedBefore = desiredBefore.map(_cloneAudioSource).toList();
+          if (currentIndex > 0) {
+            await _playlist.removeRange(0, currentIndex);
+          }
+          if (clonedBefore.isNotEmpty) {
+            await _playlist.insertAll(0, clonedBefore);
           }
         }
       }
-      
+
+      _syncPlaylistHandlerFromLiveSequence();
       notifyListeners();
     } catch (e) {
       debugPrint('Error toggling shuffle: $e');
+    } finally {
+      _isTogglingShuffle = false;
     }
   }
 
@@ -2017,6 +2798,7 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       final currentIndex = modes.indexOf(_player.loopMode);
       final nextMode = modes[(currentIndex + 1) % modes.length];
       await _player.setLoopMode(nextMode);
+      _scheduleEndOfTrackTimers();
       _updateQueueDisplay();
       notifyListeners();
     } catch (e) {
@@ -2051,11 +2833,55 @@ class AudioPlayerService extends ChangeNotifier implements AudioQueueManager {
       artist: station.genre,
       artUri: artUri,
       album: 'Radio',
+      // Non-zero sentinel duration tells Android System UI to show the
+      // flat horizontal line in the media notification for live radio.
+      duration: const Duration(hours: 24),
     );
+  }
+
+  void _scheduleRadioReconnect(RadioStation station) {
+    _radioRetryTimer?.cancel();
+    if (_radioRetryCount >= _maxRadioRetries) {
+      _radioWasPlaying = false;
+      _radioErrorSubject.add(
+        'Connection lost to \'${station.name}\'.',
+      );
+      return;
+    }
+    final attempt = _radioRetryCount;
+    _radioRetryCount++;
+    final delay = Duration(seconds: attempt == 0 ? 2 : 5);
+    _radioRetryTimer = Timer(delay, () async {
+      if (_currentRadioStation?.id != station.id) return;
+      if (!await _hasNetworkConnection()) {
+        _radioWasPlaying = false;
+        _radioErrorSubject.add(
+          'No internet connection — paused \'${station.name}\'.',
+        );
+        return;
+      }
+      if (_currentRadioStation?.id != station.id) return;
+      try {
+        await _player.setAudioSource(
+          AudioSource.uri(
+            Uri.parse(station.streamUrl),
+            tag: _buildRadioMediaItem(station),
+          ),
+        );
+        await _player.play();
+      } catch (e) {
+        debugPrint('Radio reconnect attempt $_radioRetryCount failed: $e');
+        if (_currentRadioStation?.id == station.id) {
+          _scheduleRadioReconnect(station);
+        }
+      }
+    });
   }
 
   Future<void> playRadioStation(RadioStation station) async {
     try {
+      _radioRetryTimer?.cancel();
+      _radioRetryCount = 0;
       if (!await _hasNetworkConnection()) {
         debugPrint('Radio playback blocked: no network connection');
         _radioErrorSubject.add('No internet connection — cannot play \'${station.name}\'.');

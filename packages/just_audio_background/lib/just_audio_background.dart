@@ -635,13 +635,55 @@ class _PlayerAudioHandler extends BaseAudioHandler
   Future<void> skipToNext() async {
     if (hasNext) {
       await skipToQueueItem(nextIndex!);
+    } else if (index != null && index! + 1 < sequence.length) {
+      await skipToQueueItem(index! + 1);
     }
   }
 
   @override
   Future<void> skipToPrevious() async {
-    if (hasPrevious) {
+    // Standard earphone behavior: restart current track if >3s in or no previous track.
+    if (currentPosition > const Duration(seconds: 3) || !hasPrevious) {
+      (await _player).seek(SeekRequest(position: Duration.zero));
+    } else {
       await skipToQueueItem(previousIndex!);
+    }
+  }
+
+  Timer? _mediaClickTimer;
+  int _mediaClickCount = 0;
+
+  @override
+  Future<void> click([MediaButton button = MediaButton.media]) async {
+    switch (button) {
+      case MediaButton.next:
+        await skipToNext();
+        return;
+      case MediaButton.previous:
+        await skipToPrevious();
+        return;
+      case MediaButton.media:
+        _mediaClickCount++;
+        _mediaClickTimer?.cancel();
+        if (_mediaClickCount >= 3) {
+          _mediaClickCount = 0;
+          await skipToPrevious();
+          return;
+        }
+        _mediaClickTimer = Timer(const Duration(milliseconds: 450), () {
+          final count = _mediaClickCount;
+          _mediaClickCount = 0;
+          if (count == 1) {
+            if (_playing) {
+              pause();
+            } else {
+              play();
+            }
+          } else if (count == 2) {
+            skipToNext();
+          }
+        });
+        return;
     }
   }
 
@@ -786,6 +828,7 @@ class _PlayerAudioHandler extends BaseAudioHandler
   /// Broadcasts the current state to all clients.
   void _broadcastState() {
     final isLiked = JustAudioBackground.isLikedGetter?.call() ?? false;
+    final isRadio = currentMediaItem?.album == 'Radio';
     final controls = [
       if (hasPrevious) MediaControl.skipToPrevious,
       if (_playing) MediaControl.pause else MediaControl.play,
@@ -799,11 +842,18 @@ class _PlayerAudioHandler extends BaseAudioHandler
     ];
     playbackState.add(playbackState.nvalue!.copyWith(
       controls: controls,
-      systemActions: {
-        MediaAction.seek,
-        MediaAction.seekForward,
-        MediaAction.seekBackward,
-      },
+      systemActions: isRadio
+          ? const <MediaAction>{
+              MediaAction.playPause,
+            }
+          : {
+              MediaAction.playPause,
+              MediaAction.skipToNext,
+              MediaAction.skipToPrevious,
+              MediaAction.seek,
+              MediaAction.seekForward,
+              MediaAction.seekBackward,
+            },
       androidCompactActionIndices: List.generate(controls.length, (i) => i)
           .where((i) => controls[i].action != MediaAction.stop)
           .take(3)
@@ -823,9 +873,9 @@ class _PlayerAudioHandler extends BaseAudioHandler
       playing: _playing &&
           !{ProcessingStateMessage.idle, ProcessingStateMessage.completed}
               .contains(_justAudioEvent.processingState),
-      updatePosition: currentPosition,
-      bufferedPosition: _justAudioEvent.bufferedPosition,
-      speed: _speed,
+      updatePosition: isRadio ? Duration.zero : currentPosition,
+      bufferedPosition: isRadio ? Duration.zero : _justAudioEvent.bufferedPosition,
+      speed: isRadio ? 0.0 : _speed,
       queueIndex: _justAudioEvent.currentIndex,
       errorCode: _justAudioEvent.errorCode,
       errorMessage: _justAudioEvent.errorMessage,

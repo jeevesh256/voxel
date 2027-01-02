@@ -19,6 +19,7 @@ import '../widgets/create_playlist_dialog.dart';
 import '../widgets/song_menu_sheet.dart';
 import '../widgets/radio_menu_sheet.dart';
 import '../widgets/bouncy_tab_bar.dart';
+import '../widgets/squishy_action_button.dart';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -98,6 +99,7 @@ class LibraryPageState extends State<LibraryPage>
   Map<String, List<File>> _cachedArtistMap = const {};
   Map<String, String> _cachedArtistAlbumArt = const {};
   List<String> _cachedDisplayedArtists = const [];
+  String _cachedFollowedSig = '';
 
   // Per-tab filters are no longer driven by an inline search bar;
   // search lives in LibrarySearchPage. Keep this field as '' so the
@@ -196,6 +198,23 @@ class LibraryPageState extends State<LibraryPage>
     final appPath = _appDocumentsPath;
     if (appPath == null || appPath.isEmpty) return null;
     final safeName = artistName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    // Prefer a versioned override file (artist_img_<name>_<timestamp>.jpg)
+    // written by "Not the right artist?" so ImageCache always stays fresh.
+    final overridePrefix = 'artist_img_${safeName}_';
+    String? latestOverride;
+    for (final name in _existingArtistImages) {
+      if (name.startsWith(overridePrefix) && name.endsWith('.jpg')) {
+        final suffix = name.substring(overridePrefix.length, name.length - 4);
+        if (RegExp(r'^\d+$').hasMatch(suffix)) {
+          if (latestOverride == null || name.compareTo(latestOverride) > 0) {
+            latestOverride = name;
+          }
+        }
+      }
+    }
+    if (latestOverride != null) {
+      return '$appPath/$latestOverride';
+    }
     final fileName = 'artist_img_$safeName.jpg';
     if (_existingArtistImages.contains(fileName)) {
       return '$appPath/$fileName';
@@ -240,42 +259,53 @@ class LibraryPageState extends State<LibraryPage>
             ),
           ),
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 16, bottom: 4),
+            child: SizedBox(
+              width: 98,
+              child: Builder(
+                builder: (context) {
+                  final scheme = Theme.of(context).colorScheme;
+                  final bg =
+                      scheme.surfaceContainerHighest.withValues(alpha: 0.55);
+                  return ExpressiveButtonGroup(
+                    height: 36,
+                    flexWeights: const [1.35, 1.0],
+                    items: [
+                      SquishyButtonParams(
+                        backgroundColor: bg,
+                        foregroundColor: scheme.onSurface,
+                        icon: const Icon(Icons.search_rounded, size: 18),
+                        onTap: () => pushMaterialPage(
+                          context,
+                          const LibrarySearchPage(),
+                        ),
+                      ),
+                      SquishyButtonParams(
+                        backgroundColor: bg,
+                        foregroundColor: scheme.onSurface,
+                        icon: const Icon(Icons.sort_rounded, size: 18),
+                        onTap: _showLibrarySortSheet,
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(56),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: BouncyMorphingTabBar(
-                    controller: _tabController,
-                    tabs: const ['Playlists', 'Artists', 'Radios'],
-                    selectedIndex: _tabController.index,
-                    onTabChanged: (index) {
-                      setState(() {});
-                    },
-                  ),
-                ),
-                SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    icon: Icon(Icons.search, color: Colors.grey[400], size: 20),
-                    onPressed: () => pushMaterialPage(
-                        context, const LibrarySearchPage()),
-                  ),
-                ),
-                SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    icon: Icon(Icons.sort, color: Colors.grey[400], size: 20),
-                    onPressed: _showLibrarySortSheet,
-                  ),
-                ),
-              ],
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: BouncyMorphingTabBar(
+              controller: _tabController,
+              tabs: const ['Playlists', 'Artists', 'Radios'],
+              selectedIndex: _tabController.index,
+              onTabChanged: (index) {
+                setState(() {});
+              },
             ),
           ),
         ),
@@ -631,12 +661,23 @@ class LibraryPageState extends State<LibraryPage>
             if (_searchQuery.isEmpty ||
                 'liked songs'.contains(_searchQuery.toLowerCase()))
               _buildPlaylistRow(
-                thumbnail: _solidThumbnail(
+                thumbnail: _builtInPlaylistThumbnail(
+                  artPath: settings.getBuiltInPlaylistArtwork('liked'),
                   color: Theme.of(context).colorScheme.primaryContainer,
                   icon: Icons.favorite_rounded,
                 ),
                 title: 'Liked Songs',
                 subtitle: '$likedCount ${likedCount == 1 ? 'song' : 'songs'}',
+                trailing: IconButton(
+                  icon: Icon(Icons.more_vert, color: Colors.grey[500], size: 20),
+                  onPressed: () => _showBuiltInPlaylistMenu(
+                    playlistId: 'liked',
+                    title: 'Liked Songs',
+                    songCount: likedCount,
+                    audioService: audioService,
+                    settings: settings,
+                  ),
+                ),
                 onTap: () => pushMaterialPage(
                   context,
                   const PlaylistPage(
@@ -649,12 +690,23 @@ class LibraryPageState extends State<LibraryPage>
             if (_searchQuery.isEmpty ||
                 'offline'.contains(_searchQuery.toLowerCase()))
               _buildPlaylistRow(
-                thumbnail: _solidThumbnail(
+                thumbnail: _builtInPlaylistThumbnail(
+                  artPath: settings.getBuiltInPlaylistArtwork('offline'),
                   color: Theme.of(context).colorScheme.secondaryContainer,
                   icon: Icons.offline_pin_rounded,
                 ),
                 title: 'Offline',
                 subtitle: '$offlineCount ${offlineCount == 1 ? 'song' : 'songs'}',
+                trailing: IconButton(
+                  icon: Icon(Icons.more_vert, color: Colors.grey[500], size: 20),
+                  onPressed: () => _showBuiltInPlaylistMenu(
+                    playlistId: 'offline',
+                    title: 'Offline',
+                    songCount: offlineCount,
+                    audioService: audioService,
+                    settings: settings,
+                  ),
+                ),
                 onTap: () => pushMaterialPage(
                   context,
                   const PlaylistPage(
@@ -667,22 +719,25 @@ class LibraryPageState extends State<LibraryPage>
 
             // ── My Playlists header ──
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
+              padding: const EdgeInsets.fromLTRB(16, 24, 8, 6),
               child: Row(
                 children: [
                   const Text(
                     'My Playlists',
                     style: TextStyle(
-                      fontSize: 20,
+                      fontSize: 18,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
+                      letterSpacing: -0.2,
                     ),
                   ),
                   const Spacer(),
                   IconButton(
                     onPressed: _showCreatePlaylistDialog,
-                    icon: Icon(Icons.add_rounded,
-                        color: Theme.of(context).colorScheme.primary, size: 24),
+                    icon: Icon(
+                      Icons.add_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                      size: 24,
+                    ),
                     tooltip: 'New playlist',
                   ),
                 ],
@@ -882,6 +937,128 @@ class LibraryPageState extends State<LibraryPage>
         ),
       ),
     );
+  }
+
+  void _showEditBuiltInPlaylistDialog({
+    required String playlistId,
+    required String title,
+    required SettingsModel settings,
+  }) {
+    final currentArt = settings.getBuiltInPlaylistArtwork(playlistId);
+    final scheme = Theme.of(context).colorScheme;
+    final themeColor =
+        playlistId == 'offline' ? scheme.secondary : scheme.primary;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => CreatePlaylistDialog(
+        initialName: title,
+        initialArtworkPath: currentArt,
+        initialColor: themeColor.toARGB32(),
+        showColorPicker: false,
+        titleText: 'Edit Playlist',
+        actionText: 'Save',
+        onSubmit: (name, artworkPath, clearArtwork, color) async {
+          if (clearArtwork) {
+            await settings.setBuiltInPlaylistArtwork(playlistId, null);
+          } else if (artworkPath != null && artworkPath.isNotEmpty) {
+            await settings.setBuiltInPlaylistArtwork(playlistId, artworkPath);
+          }
+          if (mounted) {
+            setState(() {});
+            VoxelToast.show(
+              context,
+              'Playlist updated',
+              icon: Icons.check_rounded,
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  void _showBuiltInPlaylistMenu({
+    required String playlistId,
+    required String title,
+    required int songCount,
+    required AudioPlayerService audioService,
+    required SettingsModel settings,
+  }) {
+    final artPath = settings.getBuiltInPlaylistArtwork(playlistId);
+    final accent = Theme.of(context).colorScheme.primary;
+    final menuSong = Song(
+      id: playlistId,
+      filePath: artPath ?? '',
+      title: title,
+      artist: 'Playlist',
+      album: '$songCount ${songCount == 1 ? 'song' : 'songs'}',
+      albumArt: artPath ?? '',
+    );
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      builder: (ctx) => SongMenuSheet(
+        song: menuSong,
+        accentColor: accent,
+        showLikeButton: false,
+        onPlayTap: () async {
+          await audioService.playPlaylist(playlistId);
+        },
+        options: [
+          SongMenuOption(
+            icon: Icons.queue_music_rounded,
+            title: 'Add to queue',
+            color: accent,
+            onTap: () async {
+              final songs = audioService.getPlaylistSongs(playlistId);
+              final songList =
+                  songs.map((f) => audioService.getSongFromFile(f)).toList();
+              if (songList.isNotEmpty) {
+                await audioService.addSongsToQueue(songList);
+              }
+            },
+          ),
+          SongMenuOption(
+            icon: Icons.edit_rounded,
+            title: 'Edit playlist',
+            color: accent,
+            onTap: () => _showEditBuiltInPlaylistDialog(
+              playlistId: playlistId,
+              title: title,
+              settings: settings,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Thumbnail for built-in playlists ('liked', 'offline') showing custom cover art when set.
+  Widget _builtInPlaylistThumbnail({
+    required String? artPath,
+    required Color color,
+    required IconData icon,
+  }) {
+    if (artPath != null && artPath.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Image.file(
+          File(artPath),
+          key: ValueKey(artPath),
+          width: 56,
+          height: 56,
+          cacheWidth: 168,
+          cacheHeight: 168,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _solidThumbnail(color: color, icon: icon),
+        ),
+      );
+    }
+    return _solidThumbnail(color: color, icon: icon);
   }
 
   /// Square thumbnail with a solid muted background and a tinted icon.
@@ -1163,11 +1340,17 @@ class LibraryPageState extends State<LibraryPage>
     final audioFiles = context.select<AudioPlayerService, List<File>>(
       (s) => s.getPlaylistSongs('offline'),
     );
+    final followedArtists = context.select<SettingsModel, List<String>>(
+      (s) => s.followedArtists,
+    );
+    final followedKeys = followedArtists.map((a) => a.toLowerCase()).toSet();
+    final followedSig = followedArtists.map((a) => a.toLowerCase()).join('|');
 
     if (_cachedAudioCount != audioFiles.length ||
         _cachedSearchQuery != _searchQuery ||
         _cachedSortOption != _sortOption ||
-        _cachedIsAscending != _isAscending) {
+        _cachedIsAscending != _isAscending ||
+        _cachedFollowedSig != followedSig) {
       final artistMap = <String, List<File>>{};
       final artistAlbumArt = <String, String>{};
 
@@ -1196,6 +1379,16 @@ class LibraryPageState extends State<LibraryPage>
         }
       }
 
+      // Include followed artists even if they have no songs in the local library
+      for (final followed in followedArtists) {
+        final exists = artistMap.keys.any(
+          (k) => k.toLowerCase() == followed.toLowerCase(),
+        );
+        if (!exists) {
+          artistMap[followed] = <File>[];
+        }
+      }
+
       final allArtistNames = artistMap.keys.toList();
       final displayedArtists = _searchQuery.isEmpty
           ? List<String>.from(allArtistNames)
@@ -1205,11 +1398,17 @@ class LibraryPageState extends State<LibraryPage>
 
       if (_sortOption == LibrarySortOption.name) {
         displayedArtists.sort((a, b) {
+          final aFollowed = followedKeys.contains(a.toLowerCase());
+          final bFollowed = followedKeys.contains(b.toLowerCase());
+          if (aFollowed != bFollowed) return aFollowed ? -1 : 1;
           final cmp = a.toLowerCase().compareTo(b.toLowerCase());
           return _isAscending ? cmp : -cmp;
         });
       } else {
         displayedArtists.sort((a, b) {
+          final aFollowed = followedKeys.contains(a.toLowerCase());
+          final bFollowed = followedKeys.contains(b.toLowerCase());
+          if (aFollowed != bFollowed) return aFollowed ? -1 : 1;
           final cmp = artistMap[a]!.length.compareTo(artistMap[b]!.length);
           return _isAscending ? cmp : -cmp;
         });
@@ -1219,6 +1418,7 @@ class LibraryPageState extends State<LibraryPage>
       _cachedSearchQuery = _searchQuery;
       _cachedSortOption = _sortOption;
       _cachedIsAscending = _isAscending;
+      _cachedFollowedSig = followedSig;
       _cachedArtistMap = artistMap;
       _cachedArtistAlbumArt = artistAlbumArt;
       _cachedDisplayedArtists = displayedArtists;
@@ -1878,13 +2078,6 @@ class LibraryPageState extends State<LibraryPage>
         },
         options: [
           SongMenuOption(
-            icon: Icons.play_arrow_rounded,
-            title: 'Play folder',
-            onTap: () {
-              _playPinnedFolder(folder, webdavConfig, jellyfinConfig);
-            },
-          ),
-          SongMenuOption(
             icon: Icons.queue_music_rounded,
             title: 'Add folder to queue',
             onTap: () async {
@@ -1965,20 +2158,6 @@ class LibraryPageState extends State<LibraryPage>
             color: accentColor,
             onTap: () {
               _showEditPinnedFolderDialog(folder, settings);
-            },
-          ),
-          SongMenuOption(
-            icon: Icons.push_pin_rounded,
-            title: 'Unpin folder',
-            color: Colors.red.shade400,
-            onTap: () async {
-              await settings.unpinNetworkFolder(folder.id);
-              if (mounted) {
-                VoxelToast.show(
-                  context,
-                  'Folder unpinned from Library',
-                );
-              }
             },
           ),
         ],

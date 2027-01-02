@@ -113,6 +113,7 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
     required SongMenuOption? editOpt,
     required SongMenuOption? soundOpt,
     required SongMenuOption? deleteOpt,
+    int extraCount = 0,
   }) {
     double height = 0.0;
     // Row 1: Play + Like (always visible)
@@ -133,6 +134,11 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
     if (soundOpt != null) {
       height += 8.0; // Margin from Row 3
       height += 54.0;
+    }
+
+    // Extra custom options (e.g. Set cover art, Shuffle, Sort)
+    if (extraCount > 0) {
+      height += extraCount * 62.0;
     }
 
     // Row 5: Remove / Delete (conditional)
@@ -184,12 +190,28 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
       }
     }
 
+    final matchedForHeight = <SongMenuOption>{
+      if (playlistOpt != null) playlistOpt,
+      if (nextOpt != null) nextOpt,
+      if (editOpt != null) editOpt,
+      if (soundOpt != null) soundOpt,
+      if (deleteOpt != null) deleteOpt,
+    };
+    final extraCount = widget.options.where((opt) {
+      if (matchedForHeight.contains(opt)) return false;
+      final t = opt.title.toLowerCase();
+      if (t.contains('liked')) return false;
+      if (t.contains('queue') && !t.contains('next')) return false;
+      return true;
+    }).length;
+
     return _calculateOptionsHeight(
       nextOpt: nextOpt,
       playlistOpt: playlistOpt,
       editOpt: editOpt,
       soundOpt: soundOpt,
       deleteOpt: deleteOpt,
+      extraCount: extraCount,
     );
   }
 
@@ -244,6 +266,19 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
         break;
       }
     }
+
+    final matchedOpts = <SongMenuOption>{
+      if (likeOpt != null) likeOpt,
+      if (playlistOpt != null) playlistOpt,
+      queueOpt,
+      if (nextOpt != null) nextOpt,
+      if (editOpt != null) editOpt,
+      if (soundOpt != null) soundOpt,
+      if (deleteOpt != null) deleteOpt,
+    };
+    final extraOpts = widget.options
+        .where((opt) => !matchedOpts.contains(opt))
+        .toList();
 
     return PlayerThemeWrapper(
       artPath: _song.albumArt,
@@ -402,6 +437,7 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                             editOpt: editOpt,
                             deleteOpt: deleteOpt,
                             soundOpt: soundOpt,
+                            extraOpts: extraOpts,
                           ),
                           _buildInfoTab(scheme),
                         ],
@@ -521,6 +557,7 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
     required SongMenuOption? editOpt,
     required SongMenuOption? deleteOpt,
     required SongMenuOption? soundOpt,
+    List<SongMenuOption> extraOpts = const [],
   }) {
     return StatefulBuilder(
       builder: (context, stateSetter) {
@@ -704,16 +741,31 @@ class _SongMenuSheetState extends State<SongMenuSheet> {
                 const SizedBox(height: 8),
               ],
 
+              // ── Extra custom options (e.g. Set cover art, Shuffle, Sort) ──
+              for (final opt in extraOpts) ...[
+                SquishyActionButton(
+                  icon: Icon(opt.icon),
+                  label: Text(opt.title),
+                  backgroundColor: scheme.surfaceContainerHighest,
+                  foregroundColor: scheme.onSurface,
+                  onTap: () async {
+                    Navigator.of(context, rootNavigator: true).pop();
+                    await opt.onTap();
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
+
               // ── Row 5: Remove / Delete ───────────────────────────────────
               if (deleteOpt != null)
                 SquishyActionButton(
-                  icon: const Icon(Icons.remove_circle_outline_rounded),
+                  icon: Icon(deleteOpt.icon),
                   label: Text(deleteOpt.title),
                   backgroundColor: scheme.errorContainer,
                   foregroundColor: scheme.onErrorContainer,
                   onTap: () {
-                    _showToast('Removed');
-                    deleteOpt.onTap();
+                    Navigator.of(context, rootNavigator: true).pop();
+                    deleteOpt!.onTap();
                   },
                 ),
             ],

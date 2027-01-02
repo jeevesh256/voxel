@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
 import 'package:provider/provider.dart';
 
+import '../models/settings_model.dart';
 import '../services/audio_service.dart';
 import '../services/itunes_service.dart';
 import '../utils/artist_utils.dart';
@@ -35,6 +36,7 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
 
   Future<void> _loadReleases({bool forceRefresh = false}) async {
     final audioService = context.read<AudioPlayerService>();
+    final followedArtists = context.read<SettingsModel>().followedArtists;
     final offlineFiles = audioService.getPlaylistSongs('offline');
     final Map<String, ({List<String> tracks, List<String> albums, List<String> credits})>
         artistHints = {};
@@ -63,8 +65,25 @@ class _LatestReleasesPageState extends State<LatestReleasesPage> {
       }
     }
 
-    final artists = artistHints.keys.take(15).toList();
-    final artistSig = artists.join('|');
+    // Prioritize followed artists; fall back to library artists if none are followed.
+    final List<String> artists;
+    if (followedArtists.isNotEmpty) {
+      final byLower = {
+        for (final k in artistHints.keys) k.toLowerCase(): k,
+      };
+      artists = followedArtists.map((f) {
+        final matched = byLower[f.toLowerCase()];
+        if (matched != null) return matched;
+        artistHints.putIfAbsent(
+          f,
+          () => (tracks: <String>[], albums: <String>[], credits: <String>[]),
+        );
+        return f;
+      }).toList();
+    } else {
+      artists = artistHints.keys.take(15).toList();
+    }
+    final artistSig = '${followedArtists.isNotEmpty ? "F" : "L"}:${artists.join('|')}';
     final now = DateTime.now();
     final hasValidCache = !forceRefresh &&
         _cachedReleases != null &&

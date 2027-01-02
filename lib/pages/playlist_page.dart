@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
@@ -17,6 +19,7 @@ import '../models/custom_playlist.dart';
 import '../models/song.dart';
 import '../widgets/voxel_toast.dart';
 import '../widgets/player_theme_wrapper.dart';
+import '../widgets/squishy_action_button.dart';
 import '../utils/m3e_scroll_behavior.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:http/http.dart' as http;
@@ -917,7 +920,34 @@ class _PlaylistPageState extends State<PlaylistPage> {
       icon: const Icon(Icons.sort),
       color: resolvedIconColor,
       tooltip: 'Sort',
-      onPressed: () {
+      onPressed: _showSortSheet,
+    );
+  }
+
+  void _showSortSheet() {
+    final options = [
+      (
+        icon: Icons.sort_by_alpha,
+        label: 'Name',
+        value: SortOption.name,
+      ),
+      (
+        icon: Icons.schedule,
+        label: 'Date Added',
+        value: SortOption.dateAdded,
+      ),
+      (
+        icon: Icons.person_outline,
+        label: 'Artist',
+        value: SortOption.artist,
+      ),
+      (
+        icon: Icons.album,
+        label: 'Album',
+        value: SortOption.album,
+      ),
+    ];
+
         showModalBottomSheet(
           context: context,
           isScrollControlled: true,
@@ -1007,7 +1037,113 @@ class _PlaylistPageState extends State<PlaylistPage> {
             );
           },
         );
-      },
+  }
+
+  Widget _buildDefaultHero() {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.alphaBlend(
+              _playlistColor.withValues(alpha: 0.36),
+              scheme.surfaceContainerLow,
+            ),
+            scheme.surface,
+          ],
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0.75, -0.85),
+                radius: 1.25,
+                colors: [
+                  _playlistColor.withValues(alpha: 0.32),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(-0.85, -0.35),
+                radius: 1.0,
+                colors: [
+                  scheme.tertiary.withValues(alpha: 0.14),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeroBackground(
+    CustomPlaylist? customPlaylist,
+    String? builtInArtworkPath,
+  ) {
+    final artPath = (customPlaylist?.artworkPath != null &&
+            customPlaylist!.artworkPath!.isNotEmpty)
+        ? customPlaylist.artworkPath
+        : builtInArtworkPath;
+    if (artPath != null && artPath.isNotEmpty) {
+      return Image.file(
+        File(artPath),
+        key: ValueKey(artPath),
+        fit: BoxFit.cover,
+        cacheWidth: 600,
+        errorBuilder: (_, __, ___) => _buildDefaultHero(),
+      );
+    }
+    return _buildDefaultHero();
+  }
+
+  void _showEditBuiltInPlaylistDialog() {
+    final settings = context.read<SettingsModel>();
+    final currentArt = settings.getBuiltInPlaylistArtwork(widget.playlistId);
+    final scheme = Theme.of(context).colorScheme;
+    final themeColor =
+        widget.playlistId == 'offline' ? scheme.secondary : scheme.primary;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => CreatePlaylistDialog(
+        initialName: widget.title,
+        initialArtworkPath: currentArt,
+        initialColor: themeColor.toARGB32(),
+        showColorPicker: false,
+        titleText: 'Edit Playlist',
+        actionText: 'Save',
+        onSubmit: (name, artworkPath, clearArtwork, color) async {
+          if (clearArtwork) {
+            await settings.setBuiltInPlaylistArtwork(widget.playlistId, null);
+          } else if (artworkPath != null && artworkPath.isNotEmpty) {
+            await settings.setBuiltInPlaylistArtwork(
+              widget.playlistId,
+              artworkPath,
+            );
+          }
+          if (mounted) {
+            setState(() {});
+            VoxelToast.show(
+              context,
+              'Playlist updated',
+              icon: Icons.check_rounded,
+            );
+          }
+        },
+      ),
     );
   }
 
@@ -1019,17 +1155,26 @@ class _PlaylistPageState extends State<PlaylistPage> {
     final isCustomPlaylist =
         audioService.getCustomPlaylist(widget.playlistId) != null;
     final customPlaylist = audioService.getCustomPlaylist(widget.playlistId);
+    final builtInArtworkPath = context.select<SettingsModel, String?>(
+      (s) => s.getBuiltInPlaylistArtwork(widget.playlistId),
+    );
 
     String? artworkPath;
-    if (isCustomPlaylist && customPlaylist?.artworkPath != null && customPlaylist!.artworkPath!.isNotEmpty) {
+    if (isCustomPlaylist &&
+        customPlaylist?.artworkPath != null &&
+        customPlaylist!.artworkPath!.isNotEmpty) {
       artworkPath = customPlaylist.artworkPath;
+    } else if (builtInArtworkPath != null && builtInArtworkPath.isNotEmpty) {
+      artworkPath = builtInArtworkPath;
     }
 
     return PlayerThemeWrapper(
       artPath: artworkPath,
       fallbackColor: customPlaylist?.artworkColor != null
           ? Color(customPlaylist!.artworkColor!)
-          : null,
+          : (widget.playlistId == 'offline'
+              ? Theme.of(context).colorScheme.secondary
+              : Theme.of(context).colorScheme.primary),
       builder: (context, colorScheme, extractedColor) {
         return Theme(
           data: Theme.of(context).copyWith(colorScheme: colorScheme),
@@ -1056,52 +1201,34 @@ class _PlaylistPageState extends State<PlaylistPage> {
             onPressed: () => Navigator.pop(context),
           ),
           actions: [
-            _buildSortMenu(
-              _playlistColor,
-              _playlistColorSubtle,
-              iconColor: Colors.white,
+            IconButton(
+              icon: const Icon(Icons.more_vert, color: Colors.white),
+              tooltip: 'Playlist options',
+              onPressed: () {
+                if (isCustomPlaylist) {
+                  _showPlaylistOptionsSheet(customPlaylist!);
+                } else {
+                  _showBuiltInPlaylistOptionsSheet(songs, audioService);
+                }
+              },
             ),
-            if (isCustomPlaylist)
-              IconButton(
-                icon: const Icon(Icons.more_vert, color: Colors.white),
-                tooltip: 'Playlist options',
-                onPressed: () =>
-                    _showPlaylistOptionsSheet(customPlaylist!),
-              ),
-            if (!_isSearching)
-              IconButton(
-                icon: const Icon(Icons.search, color: Colors.white),
-                onPressed: () {
-                  setState(() {
-                    _isSearching = true;
-                  });
-                },
-              ),
-            if (_isSearching)
-              IconButton(
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () {
-                  setState(() {
-                    _isSearching = false;
-                    _searchQuery = '';
-                    _searchController.clear();
-                  });
-                  _clearSongCache();
-                },
-              ),
           ],
         ),
       ),
-      body: CustomScrollView(
-        controller: _scrollController,
-        cacheExtent: 600.0,
-        slivers: [
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        child: CustomScrollView(
+          controller: _scrollController,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          cacheExtent: 600.0,
+          slivers: [
           // Hero header
           SliverAppBar(
             primary: false,
             toolbarHeight: 0,
             automaticallyImplyLeading: false,
-            expandedHeight: 380,
+            expandedHeight: 400,
             stretch: true,
             backgroundColor: Colors.transparent,
             elevation: 0,
@@ -1125,64 +1252,48 @@ class _PlaylistPageState extends State<PlaylistPage> {
                     child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      // Artwork or icon background
-                      if (customPlaylist?.artworkPath != null && customPlaylist!.artworkPath!.isNotEmpty)
-                        Image.file(
-                          File(customPlaylist!.artworkPath!),
-                          fit: BoxFit.cover,
-                          cacheWidth: 350,
-                          cacheHeight: 350,
-                          errorBuilder: (_, __, ___) => Container(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [
-                                  _playlistColorSubtle,
-                                  _playlistColorFaint,
-                                ],
-                              ),
-                            ),
-                            child: Center(
-                              child: Icon(
-                                widget.icon,
-                                size: 100,
-                                color: Colors.white.withOpacity(0.15),
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        Container(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                _playlistColorSubtle,
-                                _playlistColorFaint,
-                              ],
-                            ),
-                          ),
-                          child: Center(
-                            child: Icon(
-                              widget.icon,
-                              size: 100,
-                              color: Colors.white.withOpacity(0.15),
+                      // Artwork collage or custom cover background
+                      _buildHeroBackground(customPlaylist, builtInArtworkPath),
+
+                      // Subtle feathered blur over the lower edge so artwork melts seamlessly
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 180,
+                        child: ShaderMask(
+                          blendMode: BlendMode.dstIn,
+                          shaderCallback: (rect) => const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: [0.0, 0.55, 1.0],
+                            colors: [
+                              Colors.transparent,
+                              Colors.white,
+                              Colors.white,
+                            ],
+                          ).createShader(rect),
+                          child: ClipRect(
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                              child: const ColoredBox(color: Colors.transparent),
                             ),
                           ),
                         ),
-                      // Gradient overlay
+                      ),
+
+                      // Gradient overlay melting seamlessly into the page surface
                       Container(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            stops: const [0.0, 0.6, 1.0],
+                            stops: const [0.0, 0.45, 0.78, 1.0],
                             colors: [
-                              Theme.of(context).colorScheme.surface.withOpacity(0.1),
-                              Theme.of(context).colorScheme.surface.withOpacity(0.6),
-                              Theme.of(context).colorScheme.surface,
+                              Colors.black.withValues(alpha: 0.14),
+                              colorScheme.surface.withValues(alpha: 0.25),
+                              colorScheme.surface.withValues(alpha: 0.85),
+                              colorScheme.surface,
                             ],
                           ),
                         ),
@@ -1202,10 +1313,10 @@ class _PlaylistPageState extends State<PlaylistPage> {
                         widget.title,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSurface,
-                          fontSize: 40,
+                          fontSize: 48,
                           fontWeight: FontWeight.w900,
                           height: 1.0,
-                          letterSpacing: -0.5,
+                          letterSpacing: -1.0,
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -1226,38 +1337,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
             ),
             ),
           ),
-
-          // Search bar (when active)
-          if (_isSearching)
-            SliverToBoxAdapter(
-              child: Container(
-                margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                decoration: BoxDecoration(
-                  color: Colors.grey[900],
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: TextField(
-                  controller: _searchController,
-                  autofocus: true,
-                  style: const TextStyle(color: Colors.white, fontSize: 16),
-                  decoration: const InputDecoration(
-                    hintText: 'Search songs...',
-                    hintStyle: TextStyle(color: Colors.grey, fontSize: 16),
-                    border: InputBorder.none,
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                    prefixIcon:
-                        Icon(Icons.search, color: Colors.grey, size: 20),
-                  ),
-                  onChanged: (value) {
-                    setState(() {
-                      _searchQuery = value;
-                    });
-                    _clearSongCache();
-                  },
-                ),
-              ),
-            ),
 
           // Loading indicator
           if (_isLoadingSongs)
@@ -1283,7 +1362,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
           // Play / shuffle buttons
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 28, 24, 16),
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
               child: Row(
                 children: [
                   // Circular play button
@@ -1306,34 +1385,164 @@ class _PlaylistPageState extends State<PlaylistPage> {
                               widget.playlistId, songs),
                     ),
                   ),
-                  const SizedBox(width: 20),
-                  // Shuffle button
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.grey[800]!, width: 1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: IconButton(
-                      icon: Icon(
-                        Icons.shuffle,
-                        size: 20,
-                        color: Colors.grey[400],
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: (songs.isEmpty || _isLoadingSongs)
-                          ? null
-                          : () {
-                              final shuffled = List<File>.from(songs)
-                                ..shuffle();
-                              audioService.playFilteredPlaylist(
-                                widget.playlistId,
-                                shuffled,
-                                shuffled: true,
-                                unshuffledOrder: songs,
-                              );
-                            },
+                  const SizedBox(width: 16),
+                  // Single continuous morphing capsule: Default <-> Search
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final scheme = Theme.of(context).colorScheme;
+                        final targetWidth = _isSearching
+                            ? constraints.maxWidth
+                            : math.min(204.0, constraints.maxWidth);
+                        final baseBg = scheme.surfaceContainerHighest
+                            .withValues(alpha: 0.78);
+
+                        final Widget content;
+                        if (_isSearching) {
+                          content = SizedBox(
+                            key: const ValueKey('playlist_search_pill'),
+                            height: 46,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHighest
+                                    .withValues(alpha: 0.88),
+                                borderRadius: BorderRadius.circular(23),
+                              ),
+                              child: Row(
+                                children: [
+                                  const SizedBox(width: 14),
+                                  Icon(
+                                    Icons.search_rounded,
+                                    size: 19,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _searchController,
+                                      autofocus: true,
+                                      style: TextStyle(
+                                        color: scheme.onSurface,
+                                        fontSize: 15,
+                                      ),
+                                      decoration: InputDecoration(
+                                        hintText: 'Search songs...',
+                                        hintStyle: TextStyle(
+                                          color: scheme.onSurfaceVariant,
+                                          fontSize: 15,
+                                        ),
+                                        border: InputBorder.none,
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                      onChanged: (value) {
+                                        setState(() {
+                                          _searchQuery = value;
+                                        });
+                                        _clearSongCache();
+                                      },
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 19,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 40,
+                                      minHeight: 40,
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _isSearching = false;
+                                        _searchQuery = '';
+                                        _searchController.clear();
+                                      });
+                                      _clearSongCache();
+                                    },
+                                  ),
+                                  const SizedBox(width: 2),
+                                ],
+                              ),
+                            ),
+                          );
+                        } else {
+                          content = SizedBox(
+                            key: const ValueKey('playlist_action_group'),
+                            height: 46,
+                            child: ExpressiveButtonGroup(
+                              height: 46,
+                              flexWeights: const [1.0, 1.8],
+                              items: [
+                                SquishyButtonParams(
+                                  backgroundColor: baseBg,
+                                  foregroundColor: scheme.onSurface,
+                                  icon: const Icon(
+                                    Icons.shuffle_rounded,
+                                    size: 20,
+                                  ),
+                                  onTap: (songs.isEmpty || _isLoadingSongs)
+                                      ? null
+                                      : () {
+                                          final shuffled =
+                                              List<File>.from(songs)..shuffle();
+                                          audioService.playFilteredPlaylist(
+                                            widget.playlistId,
+                                            shuffled,
+                                            shuffled: true,
+                                            unshuffledOrder: songs,
+                                          );
+                                        },
+                                ),
+                                SquishyButtonParams(
+                                  backgroundColor: baseBg,
+                                  foregroundColor: scheme.onSurface,
+                                  icon: const Icon(
+                                    Icons.search_rounded,
+                                    size: 19,
+                                  ),
+                                  label: const Text('Search'),
+                                  onTap: () {
+                                    setState(() => _isSearching = true);
+                                  },
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+
+                        return Align(
+                          alignment: Alignment.centerLeft,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 340),
+                            curve: const Cubic(0.2, 0.9, 0.25, 1.04),
+                            width: targetWidth,
+                            height: 46,
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 220),
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (child, anim) {
+                                final scale = Tween<double>(
+                                  begin: 0.92,
+                                  end: 1.0,
+                                ).animate(anim);
+                                return FadeTransition(
+                                  opacity: anim,
+                                  child: ScaleTransition(
+                                    scale: scale,
+                                    alignment: Alignment.centerLeft,
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: content,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ],
@@ -1370,10 +1579,70 @@ class _PlaylistPageState extends State<PlaylistPage> {
           ),
         ],
       ),
+      ),
     );
   }),
         );
       },
+    );
+  }
+
+  void _showBuiltInPlaylistOptionsSheet(
+    List<File> songs,
+    AudioPlayerService audioService,
+  ) {
+    final builtInArt = context
+        .read<SettingsModel>()
+        .getBuiltInPlaylistArtwork(widget.playlistId);
+    final menuSong = Song(
+      id: widget.playlistId,
+      filePath: builtInArt ?? '',
+      title: widget.title,
+      artist: 'Playlist',
+      album: '${songs.length} ${songs.length == 1 ? 'song' : 'songs'}',
+      albumArt: builtInArt ?? '',
+    );
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      builder: (ctx) => SongMenuSheet(
+        song: menuSong,
+        accentColor: _playlistColor,
+        showLikeButton: false,
+        onPlayTap: () async {
+          if (songs.isNotEmpty && !_isLoadingSongs) {
+            await audioService.playFilteredPlaylist(widget.playlistId, songs);
+          }
+        },
+        options: [
+          SongMenuOption(
+            icon: Icons.queue_music_rounded,
+            title: 'Add to queue',
+            color: _playlistColor,
+            onTap: () async {
+              final songList =
+                  songs.map((f) => audioService.getSongFromFile(f)).toList();
+              if (songList.isNotEmpty) {
+                await audioService.addSongsToQueue(songList);
+              }
+            },
+          ),
+          SongMenuOption(
+            icon: Icons.edit_rounded,
+            title: 'Edit playlist',
+            color: _playlistColor,
+            onTap: _showEditBuiltInPlaylistDialog,
+          ),
+          SongMenuOption(
+            icon: Icons.sort_rounded,
+            title: 'Sort',
+            color: _playlistColor,
+            onTap: _showSortSheet,
+          ),
+        ],
+      ),
     );
   }
 
@@ -1424,6 +1693,12 @@ class _PlaylistPageState extends State<PlaylistPage> {
             onTap: () {
               _showEditPlaylistDialog(playlist);
             },
+          ),
+          SongMenuOption(
+            icon: Icons.sort_rounded,
+            title: 'Sort',
+            color: accentColor,
+            onTap: _showSortSheet,
           ),
           SongMenuOption(
             icon: Icons.delete_outline_rounded,
@@ -1583,8 +1858,8 @@ class _OptimizedSongTileState extends State<_OptimizedSongTile>
   Widget build(BuildContext context) {
     super.build(context);
     return ListTile(
-      contentPadding: const EdgeInsets.only(left: 16, right: 0),
-      horizontalTitleGap: 12,
+      contentPadding: const EdgeInsets.only(left: 24, right: 8),
+      horizontalTitleGap: 14,
       leading: _buildAlbumArt(),
       title: Text(
         _cachedSong.title,

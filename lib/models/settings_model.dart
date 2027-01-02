@@ -35,6 +35,7 @@ class SettingsModel extends ChangeNotifier {
 
   static const String _kGaplessPlaybackKey = 'gapless_playback';
   static const String _kNormalizeVolumeKey = 'normalize_volume';
+  static const String _kTrimSilenceKey = 'trim_silence';
   static const String _kAccentColorKey = 'theme_accent_color';
   static const String _kHapticsEnabledKey = 'haptics_enabled';
   static const String _kHapticsOnButtonTapsKey = 'haptics_on_button_taps';
@@ -48,6 +49,8 @@ class SettingsModel extends ChangeNotifier {
   static const String _kWebdavServersKey = 'webdav_servers';
   static const String _kJellyfinServersKey = 'jellyfin_servers';
   static const String _kPinnedFoldersKey = 'pinned_network_folders';
+  static const String _kFollowedArtistsKey = 'followed_artists';
+  static const String _kBuiltInPlaylistArtworkKey = 'built_in_playlist_artwork';
   static const String _kDebugTracerEnabledKey = 'debug_tracer_enabled';
 
   static const List<String> defaultSourcePaths = [
@@ -66,19 +69,22 @@ class SettingsModel extends ChangeNotifier {
 
   bool _gaplessPlayback = true;
   bool _normalizeVolume = false;
+  bool _trimSilence = false;
   Color _accentColor = const Color(0xFF7C5CBF);
   bool _hapticsEnabled = true;
   bool _hapticsOnButtonTaps = true;
   bool _hapticsOnLikes = true;
   bool _hapticsOnLongPress = true;
   bool _hapticsOnSliderScrubbing = true;
-  bool _cookiePlayPauseEnabled = false;
+  bool _cookiePlayPauseEnabled = true;
   bool _hideNavBarPillWhenActive = false;
   bool _dynamicThemeFromSong = false;
   List<String> _sourcePaths = List.from(defaultSourcePaths);
   List<WebdavServerConfig> _webdavServers = [];
   List<JellyfinServerConfig> _jellyfinServers = [];
   List<PinnedNetworkFolder> _pinnedFolders = [];
+  List<String> _followedArtists = [];
+  Map<String, String> _builtInPlaylistArtwork = {};
   bool _debugTracerEnabled = false;
 
   SettingsModel() {
@@ -87,6 +93,7 @@ class SettingsModel extends ChangeNotifier {
 
   bool get gaplessPlayback => _gaplessPlayback;
   bool get normalizeVolume => _normalizeVolume;
+  bool get trimSilence => _trimSilence;
   Color get accentColor => _accentColor;
   bool get hapticsEnabled => _hapticsEnabled;
   bool get hapticsOnButtonTaps => _hapticsOnButtonTaps;
@@ -100,18 +107,29 @@ class SettingsModel extends ChangeNotifier {
   List<WebdavServerConfig> get webdavServers => List.unmodifiable(_webdavServers);
   List<JellyfinServerConfig> get jellyfinServers => List.unmodifiable(_jellyfinServers);
   List<PinnedNetworkFolder> get pinnedFolders => List.unmodifiable(_pinnedFolders);
+  List<String> get followedArtists => List.unmodifiable(_followedArtists);
+  bool isArtistFollowed(String artistName) {
+    final target = artistName.trim().toLowerCase();
+    if (target.isEmpty) return false;
+    return _followedArtists.any((a) => a.toLowerCase() == target);
+  }
+  String? getBuiltInPlaylistArtwork(String playlistId) {
+    final p = _builtInPlaylistArtwork[playlistId];
+    return (p != null && p.isNotEmpty) ? p : null;
+  }
   bool get debugTracerEnabled => _debugTracerEnabled;
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     _gaplessPlayback = prefs.getBool(_kGaplessPlaybackKey) ?? true;
     _normalizeVolume = prefs.getBool(_kNormalizeVolumeKey) ?? false;
+    _trimSilence = prefs.getBool(_kTrimSilenceKey) ?? false;
     _hapticsEnabled = prefs.getBool(_kHapticsEnabledKey) ?? true;
     _hapticsOnButtonTaps = prefs.getBool(_kHapticsOnButtonTapsKey) ?? true;
     _hapticsOnLikes = prefs.getBool(_kHapticsOnLikesKey) ?? true;
     _hapticsOnLongPress = prefs.getBool(_kHapticsOnLongPressKey) ?? true;
     _hapticsOnSliderScrubbing = prefs.getBool(_kHapticsOnSliderScrubbingKey) ?? true;
-    _cookiePlayPauseEnabled = prefs.getBool(_kCookiePlayPauseEnabledKey) ?? false;
+    _cookiePlayPauseEnabled = prefs.getBool(_kCookiePlayPauseEnabledKey) ?? true;
     _hideNavBarPillWhenActive = prefs.getBool(_kHideNavBarPillWhenActiveKey) ?? false;
     _dynamicThemeFromSong = prefs.getBool(_kDynamicThemeFromSongKey) ?? false;
     _debugTracerEnabled = prefs.getBool(_kDebugTracerEnabledKey) ?? false;
@@ -156,6 +174,26 @@ class SettingsModel extends ChangeNotifier {
         debugPrint('Error decoding pinned folders: $e');
       }
     }
+    final savedFollowed = prefs.getStringList(_kFollowedArtistsKey);
+    if (savedFollowed != null) {
+      _followedArtists = savedFollowed
+          .map((a) => a.trim())
+          .where((a) => a.isNotEmpty)
+          .toList();
+    }
+    final savedBuiltInArt = prefs.getString(_kBuiltInPlaylistArtworkKey);
+    if (savedBuiltInArt != null && savedBuiltInArt.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(savedBuiltInArt) as Map<String, dynamic>;
+        _builtInPlaylistArtwork = {
+          for (final entry in decoded.entries)
+            if (entry.value is String && (entry.value as String).isNotEmpty)
+              entry.key: entry.value as String,
+        };
+      } catch (e) {
+        debugPrint('Error decoding built-in playlist artwork: $e');
+      }
+    }
     notifyListeners();
   }
 
@@ -174,6 +212,12 @@ class SettingsModel extends ChangeNotifier {
   void setNormalizeVolume(bool value) {
     _normalizeVolume = value;
     _saveBool(_kNormalizeVolumeKey, value);
+    notifyListeners();
+  }
+
+  void setTrimSilence(bool value) {
+    _trimSilence = value;
+    _saveBool(_kTrimSilenceKey, value);
     notifyListeners();
   }
 
@@ -376,6 +420,39 @@ class SettingsModel extends ChangeNotifier {
       _pinnedFolders.map((f) => jsonEncode(f.toJson())).toList(),
     );
     notifyListeners();
+  }
+
+  Future<void> toggleFollowArtist(String artistName) async {
+    final trimmed = artistName.trim();
+    if (trimmed.isEmpty) return;
+    final lower = trimmed.toLowerCase();
+    final existingIndex =
+        _followedArtists.indexWhere((a) => a.toLowerCase() == lower);
+    if (existingIndex >= 0) {
+      _followedArtists = List<String>.from(_followedArtists)
+        ..removeAt(existingIndex);
+    } else {
+      _followedArtists = [..._followedArtists, trimmed];
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kFollowedArtistsKey, _followedArtists);
+  }
+
+  Future<void> setBuiltInPlaylistArtwork(String playlistId, String? path) async {
+    final next = Map<String, String>.from(_builtInPlaylistArtwork);
+    if (path == null || path.isEmpty) {
+      next.remove(playlistId);
+    } else {
+      next[playlistId] = path;
+    }
+    _builtInPlaylistArtwork = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kBuiltInPlaylistArtworkKey,
+      jsonEncode(_builtInPlaylistArtwork),
+    );
   }
 }
 

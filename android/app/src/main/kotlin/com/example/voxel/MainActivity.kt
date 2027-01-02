@@ -4,8 +4,13 @@ import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import kotlin.math.log10
+import kotlin.math.sqrt
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -33,6 +38,18 @@ class MainActivity : FlutterActivity() {
     }
 
     private val tagExecutor = Executors.newSingleThreadExecutor()
+    private val loudnessExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread({
+            try {
+                android.os.Process.setThreadPriority(
+                    android.os.Process.THREAD_PRIORITY_BACKGROUND
+                )
+            } catch (_: Throwable) {}
+            runnable.run()
+        }, "voxel-audio-scan").apply {
+            isDaemon = true
+        }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var pendingResult: MethodChannel.Result? = null
@@ -67,9 +84,486 @@ class MainActivity : FlutterActivity() {
                         val artworkDir = call.argument<String>("artworkDir") ?: cacheDir.absolutePath
                         handleReadTagsBatch(paths, artworkDir, result)
                     }
+                    "measureLoudness" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        handleMeasureLoudness(filePath, result)
+                    }
+                    "measureTrailingSilence" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        handleMeasureTrailingSilence(filePath, result)
+                    }
+                    "measureSilenceBounds" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        handleMeasureSilenceBounds(filePath, result)
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun handleMeasureTrailingSilence(filePath: String, result: MethodChannel.Result) {
+        if (filePath.isEmpty()) {
+            safeReply(result, 0)
+            return
+        }
+        loudnessExecutor.execute {
+            val bounds = measureSilenceBoundsMs(filePath)
+            safeReply(result, bounds["trail"] ?: 0)
+        }
+    }
+
+    private fun handleMeasureSilenceBounds(filePath: String, result: MethodChannel.Result) {
+        if (filePath.isEmpty()) {
+            safeReply(result, mapOf("lead" to 0, "trail" to 0))
+            return
+        }
+        loudnessExecutor.execute {
+            val bounds = measureSilenceBoundsMs(filePath)
+            safeReply(result, bounds)
+        }
+    }
+
+    private fun safeReply(result: MethodChannel.Result, value: Any?) {
+        mainHandler.post {
+            try {
+                result.success(value)
+            } catch (_: Throwable) {
+                // Engine may have been detached before background scan finished.
+            }
+        }
+    }
+
+    /**
+     * Computes mean-square normalized amplitude (0.0..1.0) for a decoded PCM buffer.
+     * Supports 16-bit PCM (default), 32-bit float PCM, and 8-bit unsigned PCM safely.
+     */
+    private fun computeBufferMeanSq(
+        outBuf: java.nio.ByteBuffer,
+        offset: Int,
+        size: Int,
+        pcmEncoding: Int
+    ): Double {
+        if (size <= 0 || offset < 0 || offset + size > outBuf.capacity()) return 0.0
+        outBuf.position(offset)
+        outBuf.limit(offset + size)
+        var sumSq = 0.0
+        var count = 0
+        when (pcmEncoding) {
+            android.media.AudioFormat.ENCODING_PCM_FLOAT -> {
+                val floatCount = size / 4
+                val fb = outBuf.order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+                var i = 0
+                while (i < floatCount) {
+                    val sample = fb.get(i).toDouble()
+                    if (sample.isFinite()) {
+                        sumSq += sample * sample
+                        count++
+                    }
+                    i += 2
+                }
+            }
+            android.media.AudioFormat.ENCODING_PCM_8BIT -> {
+                var i = 0
+                while (i < size) {
+                    val u = outBuf.get(offset + i).toInt() and 0xFF
+                    val norm = (u - 128) / 128.0
+                    sumSq += norm * norm
+                    count++
+                    i += 2
+                }
+            }
+            else -> {
+                // ENCODING_PCM_16BIT (little-endian signed 16-bit); sample every 2nd frame for low CPU
+                val shortCount = size / 2
+                var i = 0
+                while (i < shortCount) {
+                    val byteIdx = offset + i * 2
+                    val lo = outBuf.get(byteIdx).toInt() and 0xFF
+                    val hi = outBuf.get(byteIdx + 1).toInt()
+                    val sample = ((hi shl 8) or lo).toShort()
+                    val norm = sample / 32768.0
+                    sumSq += norm * norm
+                    count++
+                    i += 2
+                }
+            }
+        }
+        return if (count > 0) sumSq / count else 0.0
+    }
+
+    /**
+     * Decodes a local audio file with a single MediaExtractor + MediaCodec session
+     * to detect both leading and trailing silence adaptively (no fixed tail cap).
+     * Never throws; returns zeros on error or unsupported/short files.
+     */
+    private fun measureSilenceBoundsMs(filePath: String): Map<String, Int> {
+        val zero = mapOf("lead" to 0, "trail" to 0)
+        val file = File(filePath)
+        if (!file.exists() || !file.canRead()) return zero
+
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(filePath)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return zero
+
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return zero
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
+            if (durationUs <= 10_000_000L) return zero
+
+            extractor.selectTrack(trackIndex)
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val info = MediaCodec.BufferInfo()
+            // Threshold: ~ -36 dBFS (keeps soft intros/outros and reverb tails intact)
+            val silencePower = 2.5e-4
+            var pcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
+
+            fun decodeWindow(startUs: Long, endUs: Long, findFirst: Boolean): Long {
+                try {
+                    extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    codec.flush()
+                } catch (_: Throwable) {
+                    return -1L
+                }
+
+                var consecutiveAudible = 0
+                var firstAudibleUs = -1L
+                var lastAudibleUs = -1L
+                var inputDone = false
+                var outputDone = false
+                var iterations = 0
+                val maxIterations = 6000
+
+                while (!outputDone && iterations < maxIterations) {
+                    iterations++
+                    if (!inputDone) {
+                        val inIdx = try {
+                            codec.dequeueInputBuffer(10_000)
+                        } catch (_: Throwable) {
+                            return if (findFirst) firstAudibleUs else lastAudibleUs
+                        }
+                        if (inIdx >= 0) {
+                            val inBuf = try {
+                                codec.getInputBuffer(inIdx)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (inBuf != null) {
+                                val sampleSize = try {
+                                    extractor.readSampleData(inBuf, 0)
+                                } catch (_: Throwable) {
+                                    -1
+                                }
+                                val sampleTime = extractor.sampleTime
+                                try {
+                                    if (sampleSize < 0 || sampleTime > endUs) {
+                                        codec.queueInputBuffer(
+                                            inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                        )
+                                        inputDone = true
+                                    } else {
+                                        codec.queueInputBuffer(inIdx, 0, sampleSize, sampleTime, 0)
+                                        extractor.advance()
+                                    }
+                                } catch (_: Throwable) {
+                                    inputDone = true
+                                }
+                            }
+                        }
+                    }
+
+                    val outIdx = try {
+                        codec.dequeueOutputBuffer(info, 10_000)
+                    } catch (_: Throwable) {
+                        return if (findFirst) firstAudibleUs else lastAudibleUs
+                    }
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        try {
+                            val outFmt = codec.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
+                        } catch (_: Throwable) {}
+                    } else if (outIdx >= 0) {
+                        try {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0 && info.presentationTimeUs <= endUs) {
+                                val meanSq = computeBufferMeanSq(
+                                    outBuf, info.offset, info.size, pcmEncoding
+                                )
+                                if (meanSq >= silencePower) {
+                                    consecutiveAudible++
+                                    if (consecutiveAudible >= 2) {
+                                        if (findFirst) {
+                                            firstAudibleUs = info.presentationTimeUs
+                                            outputDone = true
+                                        } else if (info.presentationTimeUs > lastAudibleUs) {
+                                            lastAudibleUs = info.presentationTimeUs
+                                        }
+                                    }
+                                } else {
+                                    consecutiveAudible = 0
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            try {
+                                codec.releaseOutputBuffer(outIdx, false)
+                            } catch (_: Throwable) {}
+                        }
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+                return if (findFirst) firstAudibleUs else lastAudibleUs
+            }
+
+            // 1) Adaptive forward scan for leading silence (10s first, then 20s steps)
+            var leadWindowStartUs = 0L
+            var firstAudibleUs = -1L
+            var leadFirst = true
+            var leadWindows = 0
+            while (leadWindowStartUs < durationUs && firstAudibleUs < 0L && leadWindows < 12) {
+                leadWindows++
+                val stepUs = if (leadFirst) 10_000_000L else 20_000_000L
+                leadFirst = false
+                val endUs = (leadWindowStartUs + stepUs).coerceAtMost(durationUs)
+                if (endUs <= leadWindowStartUs) break
+                firstAudibleUs = decodeWindow(leadWindowStartUs, endUs, findFirst = true)
+                if (firstAudibleUs < 0L) {
+                    leadWindowStartUs = endUs
+                }
+            }
+
+            // 2) Adaptive backward scan for trailing silence (15s first, then 30s steps)
+            var trailWindowEndUs = durationUs
+            var lastAudibleUs = -1L
+            var trailFirst = true
+            var trailWindows = 0
+            while (trailWindowEndUs > 0L && lastAudibleUs < 0L && trailWindows < 32) {
+                trailWindows++
+                val stepUs = if (trailFirst) 15_000_000L else 30_000_000L
+                trailFirst = false
+                val startUs = (trailWindowEndUs - stepUs).coerceAtLeast(0L)
+                if (startUs >= trailWindowEndUs) break
+                lastAudibleUs = decodeWindow(startUs, trailWindowEndUs, findFirst = false)
+                if (lastAudibleUs < 0L) {
+                    trailWindowEndUs = startUs
+                }
+            }
+
+            val durMs = (durationUs / 1000L).toInt()
+            var leadMs = if (firstAudibleUs > 0L) (firstAudibleUs / 1000L).toInt() else 0
+            var trailMs = if (lastAudibleUs >= 0L) ((durationUs - lastAudibleUs) / 1000L).toInt() else 0
+
+            // Leave gentle breathing room around intros and outros so fades never clip notes.
+            if (leadMs > 0) leadMs = (leadMs - 200).coerceAtLeast(0)
+            if (trailMs > 0) trailMs = (trailMs - 600).coerceAtLeast(0)
+
+            // Ignore tiny imperceptible gaps
+            if (leadMs < 300) leadMs = 0
+            if (trailMs < 400) trailMs = 0
+
+            // Always preserve at least 10 seconds of playable audio
+            val maxTotalTrimMs = (durMs - 10_000).coerceAtLeast(0)
+            if (leadMs + trailMs > maxTotalTrimMs) {
+                if (trailMs >= maxTotalTrimMs) {
+                    leadMs = 0
+                    trailMs = maxTotalTrimMs
+                } else {
+                    leadMs = (maxTotalTrimMs - trailMs).coerceAtLeast(0)
+                }
+            }
+
+            Log.i(
+                "VoxelSilence",
+                "${file.name}: dur=${durMs}ms lead=${leadMs}ms trail=${trailMs}ms"
+            )
+            return mapOf("lead" to leadMs, "trail" to trailMs)
+        } catch (e: Throwable) {
+            Log.w("VoxelSilence", "Failed to measure $filePath: ${e.message}")
+            return zero
+        } finally {
+            try {
+                codec?.stop()
+            } catch (_: Throwable) {}
+            try {
+                codec?.release()
+            } catch (_: Throwable) {}
+            try {
+                extractor.release()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun handleMeasureLoudness(filePath: String, result: MethodChannel.Result) {
+        if (filePath.isEmpty()) {
+            result.success(null)
+            return
+        }
+        loudnessExecutor.execute {
+            val dbfs = measureTrackLoudnessDbfs(filePath)
+            mainHandler.post {
+                result.success(dbfs)
+            }
+        }
+    }
+
+    /**
+     * Decodes 5 evenly-spaced 1.5s windows across a local audio file using
+     * Android's native MediaExtractor + MediaCodec and computes gated RMS
+     * loudness in dBFS (ignoring frames quieter than -50 dBFS).
+     */
+    private fun measureTrackLoudnessDbfs(filePath: String): Double? {
+        val file = File(filePath)
+        if (!file.exists() || !file.canRead()) return null
+
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(filePath)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return null
+
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
+            extractor.selectTrack(trackIndex)
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val windowFractions = if (durationUs > 8_000_000L) {
+                doubleArrayOf(0.15, 0.32, 0.50, 0.68, 0.85)
+            } else {
+                doubleArrayOf(0.0)
+            }
+            val windowDurationUs = 1_500_000L
+            val info = MediaCodec.BufferInfo()
+            // Energy gate: ignore silent gaps below -50 dBFS
+            val gatePower = 1e-5
+            var totalSumSq = 0.0
+            var totalSamples = 0L
+
+            for (fraction in windowFractions) {
+                val startUs = (durationUs * fraction).toLong()
+                val endUs = startUs + windowDurationUs
+                if (startUs > 0L) {
+                    extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                }
+                codec.flush()
+
+                var inputDone = false
+                var outputDone = false
+                var windowSamples = 0L
+                val maxWindowIterations = 600
+                var iterations = 0
+
+                while (!outputDone && iterations < maxWindowIterations) {
+                    iterations++
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                val sampleSize = extractor.readSampleData(inBuf, 0)
+                                val sampleTime = extractor.sampleTime
+                                if (sampleSize < 0 || (durationUs > 8_000_000L && sampleTime > endUs)) {
+                                    codec.queueInputBuffer(
+                                        inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    )
+                                    inputDone = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, sampleSize, sampleTime, 0)
+                                    extractor.advance()
+                                }
+                            }
+                        }
+                    }
+
+                    val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                    if (outIdx >= 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size >= 2) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            val shortCount = info.size / 2
+                            var chunkSumSq = 0.0
+                            for (s in 0 until shortCount) {
+                                val lo = outBuf.get().toInt() and 0xFF
+                                val hi = outBuf.get().toInt()
+                                val sample = ((hi shl 8) or lo).toShort()
+                                val norm = sample / 32768.0
+                                chunkSumSq += norm * norm
+                            }
+                            if (shortCount > 0) {
+                                val chunkMeanSq = chunkSumSq / shortCount
+                                if (chunkMeanSq >= gatePower) {
+                                    totalSumSq += chunkSumSq
+                                    totalSamples += shortCount
+                                }
+                                windowSamples += shortCount
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        } else if (durationUs > 8_000_000L && windowSamples > 48_000L * 2L * 2L) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+
+            if (totalSamples < 1024L || totalSumSq <= 0.0) return null
+            val rms = sqrt(totalSumSq / totalSamples)
+            if (rms <= 1e-6) return null
+            return 20.0 * log10(rms)
+        } catch (e: Throwable) {
+            Log.w("VoxelLoudness", "Failed to measure $filePath: ${e.message}")
+            return null
+        } finally {
+            try {
+                codec?.stop()
+                codec?.release()
+            } catch (_: Throwable) {}
+            try {
+                extractor.release()
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun handleReadTagsBatch(
