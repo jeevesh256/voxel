@@ -300,6 +300,7 @@ class _DraggableNavBarState extends State<_DraggableNavBar> {
 
     final settings = Provider.of<SettingsModel>(context);
     final hidePillWhenActive = settings.hideNavBarPillWhenActive;
+    final swipeEnabled = settings.navBarSwipeEnabled;
 
     return Container(
       decoration: BoxDecoration(
@@ -320,68 +321,76 @@ class _DraggableNavBarState extends State<_DraggableNavBar> {
 
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onHorizontalDragStart: (details) {
-                _dragStartOffset = details.localPosition;
-                _hasStartedHorizontalDrag = false;
-              },
-              onHorizontalDragUpdate: (details) {
-                if (_dragStartOffset != null && !_hasStartedHorizontalDrag) {
-                  final dx = (details.localPosition.dx - _dragStartOffset!.dx).abs();
-                  final dy = (details.localPosition.dy - _dragStartOffset!.dy).abs();
-
-                  // Ignore horizontal nav bar drag if movement is predominantly vertical (e.g. swiping UP to open player)
-                  if (dy > dx * 0.8 && dy > 4.0) {
-                    return;
-                  }
-
-                  if (dx > 8.0) {
-                    _hasStartedHorizontalDrag = true;
-                    _isDraggingNotifier.value = true;
-                  }
-                }
-
-                if (_hasStartedHorizontalDrag) {
-                  final fraction = (details.localPosition.dx / barWidth).clamp(0.0, 1.0);
-                  final newTab = _getTabFromFraction(fraction);
-                  if (newTab != _activeTabNotifier.value) {
-                    HapticFeedback.selectionClick();
-                    _activeTabNotifier.value = newTab;
-                  }
-                  _dragFractionNotifier.value = fraction;
-                }
-              },
-              onHorizontalDragEnd: (details) {
-                if (_hasStartedHorizontalDrag) {
-                  _isDraggingNotifier.value = false;
-                  _hasStartedHorizontalDrag = false;
-                  final velocity = details.primaryVelocity ?? 0.0;
-                  int targetTab = _activeTabNotifier.value;
-
-                  if (targetTab == widget.currentIndex) {
-                    if (velocity > 400 && targetTab < 3) {
-                      targetTab++;
-                    } else if (velocity < -400 && targetTab > 0) {
-                      targetTab--;
+              onHorizontalDragStart: swipeEnabled
+                  ? (details) {
+                      _dragStartOffset = details.localPosition;
+                      _hasStartedHorizontalDrag = false;
                     }
-                  }
+                  : null,
+              onHorizontalDragUpdate: swipeEnabled
+                  ? (details) {
+                      if (_dragStartOffset != null && !_hasStartedHorizontalDrag) {
+                        final dx = (details.localPosition.dx - _dragStartOffset!.dx).abs();
+                        final dy = (details.localPosition.dy - _dragStartOffset!.dy).abs();
 
-                  _dragFractionNotifier.value = targetTab / 3.0;
-                  _activeTabNotifier.value = targetTab;
+                        // Ignore horizontal nav bar drag if movement is predominantly vertical (e.g. swiping UP to open player)
+                        if (dy > dx * 0.8 && dy > 4.0) {
+                          return;
+                        }
 
-                  HapticFeedback.mediumImpact();
-                  widget.onTabChanged(targetTab);
-                } else {
-                  _isDraggingNotifier.value = false;
-                  _dragFractionNotifier.value = widget.currentIndex / 3.0;
-                  _activeTabNotifier.value = widget.currentIndex;
-                }
-              },
-              onHorizontalDragCancel: () {
-                _isDraggingNotifier.value = false;
-                _hasStartedHorizontalDrag = false;
-                _dragFractionNotifier.value = widget.currentIndex / 3.0;
-                _activeTabNotifier.value = widget.currentIndex;
-              },
+                        if (dx > 8.0) {
+                          _hasStartedHorizontalDrag = true;
+                          _isDraggingNotifier.value = true;
+                        }
+                      }
+
+                      if (_hasStartedHorizontalDrag) {
+                        final fraction = (details.localPosition.dx / barWidth).clamp(0.0, 1.0);
+                        final newTab = _getTabFromFraction(fraction);
+                        if (newTab != _activeTabNotifier.value) {
+                          HapticFeedback.selectionClick();
+                          _activeTabNotifier.value = newTab;
+                        }
+                        _dragFractionNotifier.value = fraction;
+                      }
+                    }
+                  : null,
+              onHorizontalDragEnd: swipeEnabled
+                  ? (details) {
+                      if (_hasStartedHorizontalDrag) {
+                        _isDraggingNotifier.value = false;
+                        _hasStartedHorizontalDrag = false;
+                        final velocity = details.primaryVelocity ?? 0.0;
+                        int targetTab = _activeTabNotifier.value;
+
+                        if (targetTab == widget.currentIndex) {
+                          if (velocity > 400 && targetTab < 3) {
+                            targetTab++;
+                          } else if (velocity < -400 && targetTab > 0) {
+                            targetTab--;
+                          }
+                        }
+
+                        _dragFractionNotifier.value = targetTab / 3.0;
+                        _activeTabNotifier.value = targetTab;
+
+                        HapticFeedback.mediumImpact();
+                        widget.onTabChanged(targetTab);
+                      } else {
+                        _isDraggingNotifier.value = false;
+                        _dragFractionNotifier.value = widget.currentIndex / 3.0;
+                        _activeTabNotifier.value = widget.currentIndex;
+                      }
+                    }
+                  : null,
+              onHorizontalDragCancel: swipeEnabled
+                  ? () {
+                      _isDraggingNotifier.value = false;
+                      _hasStartedHorizontalDrag = false;
+                      _dragFractionNotifier.value = widget.currentIndex / 3.0;
+                      _activeTabNotifier.value = widget.currentIndex;
+                    }
+                  : null,
               child: Stack(
                 children: [
                   // ── M3E Bouncy Morphing Pill Capsule Layer ─────────────────

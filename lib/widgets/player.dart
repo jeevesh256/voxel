@@ -1988,119 +1988,6 @@ class _LivePulseDotState extends State<_LivePulseDot> with SingleTickerProviderS
   }
 }
 
-class _LivePlayingLine extends StatefulWidget {
-  final Color color;
-  final bool isPlaying;
-  final bool reverse;
-
-  const _LivePlayingLine({
-    required this.color,
-    required this.isPlaying,
-    this.reverse = false,
-  });
-
-  @override
-  State<_LivePlayingLine> createState() => _LivePlayingLineState();
-}
-
-class _LivePlayingLineState extends State<_LivePlayingLine> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1500),
-    );
-    if (widget.isPlaying) {
-      _controller.repeat();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _LivePlayingLine oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.isPlaying != oldWidget.isPlaying) {
-      if (widget.isPlaying) {
-        _controller.repeat();
-      } else {
-        _controller.stop();
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return CustomPaint(
-          size: const Size(double.infinity, 12),
-          painter: _WavePainter(
-            color: widget.color,
-            progress: _controller.value,
-            reverse: widget.reverse,
-            isPlaying: widget.isPlaying,
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _WavePainter extends CustomPainter {
-  final Color color;
-  final double progress;
-  final bool reverse;
-  final bool isPlaying;
-
-  _WavePainter({
-    required this.color,
-    required this.progress,
-    required this.reverse,
-    required this.isPlaying,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double midY = size.height / 2;
-    const double barHeight = 12.0;
-
-    final Rect rect = Rect.fromLTWH(0, midY - (barHeight / 2), size.width, barHeight);
-
-    // Fade out as the bars approach the central LIVE text
-    final shader = LinearGradient(
-      colors: reverse
-          ? [color.withOpacity(0.0), color]
-          : [color, color.withOpacity(0.0)],
-    ).createShader(rect);
-
-    final paint = Paint()
-      ..shader = shader
-      ..style = PaintingStyle.fill;
-
-    final RRect rrect = RRect.fromRectAndRadius(
-      rect,
-      const Radius.circular(barHeight / 2),
-    );
-    canvas.drawRRect(rrect, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _WavePainter oldDelegate) {
-    return oldDelegate.progress != progress ||
-        oldDelegate.color != color ||
-        oldDelegate.isPlaying != isPlaying;
-  }
-}
-
 class _M3TrackHeadThumbShape extends SliderComponentShape {
   const _M3TrackHeadThumbShape();
 
@@ -2666,7 +2553,7 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
             child: Row(
               children: [
                 Expanded(
-                  child: _LivePlayingLine(
+                  child: LivePlayingLine(
                     color: trackColor,
                     isPlaying: isPlaying,
                   ),
@@ -2684,7 +2571,7 @@ class _PlayerProgressBarState extends State<_PlayerProgressBar> {
                   ),
                 ),
                 Expanded(
-                  child: _LivePlayingLine(
+                  child: LivePlayingLine(
                     color: trackColor,
                     isPlaying: isPlaying,
                     reverse: true,

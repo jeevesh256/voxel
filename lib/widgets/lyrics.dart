@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material3_expressive_loading_indicator/material3_expressive_loading_indicator.dart';
@@ -14,6 +15,7 @@ import '../models/settings_model.dart';
 import 'package:m3e_buttons/m3e_buttons.dart' hide M3EHapticFeedback;
 import 'package:m3e_slider/m3e_slider.dart';
 import 'voxel_play_pause_button.dart';
+import 'squishy_action_button.dart';
 import 'player_theme_wrapper.dart';
 import 'voxel_toast.dart';
 
@@ -31,6 +33,69 @@ ImageProvider? _getArtworkProvider(String? artUri) {
       }
     }
     return FileImage(File(filePath));
+  }
+}
+
+class LivePlayingLine extends StatelessWidget {
+  final Color color;
+  final bool isPlaying;
+  final bool reverse;
+
+  const LivePlayingLine({
+    super.key,
+    required this.color,
+    required this.isPlaying,
+    this.reverse = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(double.infinity, 12),
+      painter: _LiveLinePainter(
+        color: color,
+        reverse: reverse,
+      ),
+    );
+  }
+}
+
+class _LiveLinePainter extends CustomPainter {
+  final Color color;
+  final bool reverse;
+
+  _LiveLinePainter({
+    required this.color,
+    required this.reverse,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double midY = size.height / 2;
+    const double barHeight = 12.0;
+
+    final Rect rect =
+        Rect.fromLTWH(0, midY - (barHeight / 2), size.width, barHeight);
+
+    final shader = LinearGradient(
+      colors: reverse
+          ? [color.withValues(alpha: 0.0), color]
+          : [color, color.withValues(alpha: 0.0)],
+    ).createShader(rect);
+
+    final paint = Paint()
+      ..shader = shader
+      ..style = PaintingStyle.fill;
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(barHeight / 2)),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiveLinePainter oldDelegate) {
+    return oldDelegate.color != color || oldDelegate.reverse != reverse;
   }
 }
 
@@ -145,7 +210,11 @@ class FullScreenLyricsView extends StatelessWidget {
     );
   }
 
-  Widget _buildHeader(BuildContext context, ColorScheme cs, Color extractedColor) {
+  Widget _buildHeader(
+    BuildContext context,
+    ColorScheme cs,
+    Color extractedColor,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
       child: Row(
@@ -192,71 +261,115 @@ class FullScreenLyricsView extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 24.0),
           child: Column(
             children: [
-              // Progress Bar
-              StreamBuilder<(Duration, Duration?)>(
-                stream: Rx.combineLatest2(
-                  audioService.player.positionStream,
-                  audioService.player.durationStream,
-                  (position, duration) => (position, duration),
-                ),
-                builder: (context, progressSnapshot) {
-                  final position = progressSnapshot.data?.$1 ?? Duration.zero;
-                  final duration = progressSnapshot.data?.$2 ?? Duration.zero;
-                  final max = duration.inMilliseconds.toDouble();
-                  final value = position.inMilliseconds.toDouble().clamp(0.0, max);
-
-                  return Column(
+              // Progress Bar (exact same LIVE indicator as full-screen player)
+              if (audioService.isRadioPlaying)
+                Container(
+                  height: 48,
+                  alignment: Alignment.center,
+                  child: Row(
                     children: [
+                      Expanded(
+                        child: LivePlayingLine(
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.35),
+                          isPlaying: isPlaying,
+                        ),
+                      ),
                       Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8.0),
-                        child: M3ESlider(
-                          value: max > 0 ? value : 0.0,
-                          min: 0.0,
-                          max: max > 0 ? max : 1.0,
-                          onChanged: (val) {
-                            audioService.player.seek(Duration(milliseconds: val.toInt()));
-                          },
-                          decoration: M3ESliderDecoration(
-                            trackHeight: 12.0,
-                            thumbWidth: 4.0,
-                            thumbHeight: 24.0,
-                            haptic: M3EHapticFeedback.light,
-                            colors: M3ESliderDefaults.colors(context).copyWith(
-                              activeTrackColor: cs.primary,
-                              inactiveTrackColor: cs.primary.withValues(alpha: 0.3),
-                              thumbColor: cs.primary,
-                            ),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: cs.onSurface.withValues(alpha: 0.8),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.5,
                           ),
                         ),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              _formatDuration(position),
-                              style: TextStyle(
-                                color: cs.onSurfaceVariant,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              _formatDuration(duration),
-                              style: TextStyle(
-                                color: cs.onSurfaceVariant,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
+                      Expanded(
+                        child: LivePlayingLine(
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.35),
+                          isPlaying: isPlaying,
+                          reverse: true,
                         ),
                       ),
                     ],
-                  );
-                },
-              ),
+                  ),
+                )
+              else
+                StreamBuilder<(Duration, Duration?)>(
+                  stream: Rx.combineLatest2(
+                    audioService.player.positionStream,
+                    audioService.player.durationStream,
+                    (position, duration) => (position, duration),
+                  ),
+                  builder: (context, progressSnapshot) {
+                    final rawPosition = progressSnapshot.data?.$1 ?? Duration.zero;
+                    final rawDuration = progressSnapshot.data?.$2 ?? Duration.zero;
+                    final duration = audioService.effectiveDuration(rawDuration);
+                    final position =
+                        audioService.displayPosition(rawPosition, rawDuration);
+                    final max = duration.inMilliseconds.toDouble();
+                    final value =
+                        position.inMilliseconds.toDouble().clamp(0.0, max);
+
+                    return Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8.0),
+                          child: M3ESlider(
+                            value: max > 0 ? value : 0.0,
+                            min: 0.0,
+                            max: max > 0 ? max : 1.0,
+                            onChanged: (val) {
+                              audioService.player.seek(
+                                audioService.seekPositionFromDisplay(
+                                  Duration(milliseconds: val.toInt()),
+                                ),
+                              );
+                            },
+                            decoration: M3ESliderDecoration(
+                              trackHeight: 12.0,
+                              thumbWidth: 4.0,
+                              thumbHeight: 24.0,
+                              haptic: M3EHapticFeedback.light,
+                              colors: M3ESliderDefaults.colors(context).copyWith(
+                                activeTrackColor: cs.primary,
+                                inactiveTrackColor:
+                                    cs.primary.withValues(alpha: 0.3),
+                                thumbColor: cs.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                _formatDuration(position),
+                                style: TextStyle(
+                                  color: cs.onSurfaceVariant,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                _formatDuration(duration),
+                                style: TextStyle(
+                                  color: cs.onSurfaceVariant,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
               const SizedBox(height: 16),
               // Controls
               Row(
@@ -323,6 +436,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
     bool hasSynced = false,
     bool isSyncedActive = false,
     VoidCallback? onToggleSync,
+    VoidCallback? onRemoveCustom,
   }) {
     final cs = Theme.of(context).colorScheme;
     final artUri = metadata?.extras?['artUri'] ?? metadata?.artUri?.toString();
@@ -398,7 +512,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
             ),
           ),
           if (onToggleSync != null) ...[
-            const SizedBox(width: 4),
+            const SizedBox(width: 2),
             IconButton(
               icon: Icon(
                 isSyncedActive ? Icons.sync_rounded : Icons.text_snippet_rounded,
@@ -413,6 +527,16 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
               onPressed: onToggleSync,
             ),
           ],
+          if (onRemoveCustom != null)
+            IconButton(
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                color: cs.onSurfaceVariant.withValues(alpha: 0.75),
+                size: 20,
+              ),
+              tooltip: 'Remove custom lyrics',
+              onPressed: onRemoveCustom,
+            ),
         ],
       ),
     );
@@ -421,7 +545,20 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
   @override
   void initState() {
     super.initState();
+    LyricsService.customLyricsVersion.addListener(_onCustomLyricsChanged);
     _fetchLyrics();
+  }
+
+  @override
+  void dispose() {
+    LyricsService.customLyricsVersion.removeListener(_onCustomLyricsChanged);
+    super.dispose();
+  }
+
+  void _onCustomLyricsChanged() {
+    if (mounted) {
+      _fetchLyrics();
+    }
   }
 
   @override
@@ -437,6 +574,37 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
       if (context.read<AudioPlayerService>().isRadioPlaying) return true;
     } catch (_) {}
     return widget.metadata.extras?['isRadio'] == true;
+  }
+
+  Future<void> _importCustomLyrics() async {
+    try {
+      // Android's MimeTypeMap doesn't recognize .lrc, so FileType.custom hides
+      // .lrc files in the picker. Use FileType.any and validate here instead.
+      final result = await FilePicker.pickFiles(type: FileType.any);
+      final path = result?.files.single.path;
+      if (path == null || path.isEmpty) return;
+      final lower = path.toLowerCase();
+      if (!lower.endsWith('.lrc') && !lower.endsWith('.txt')) {
+        if (mounted) {
+          VoxelToast.show(context, 'Please select a .lrc or .txt file');
+        }
+        return;
+      }
+      final ok = await LyricsService.setCustomLyricsFile(
+        widget.metadata.id,
+        path,
+      );
+      if (mounted) {
+        VoxelToast.show(
+          context,
+          ok ? 'Custom lyrics imported' : 'Lyrics file is empty or unreadable',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        VoxelToast.show(context, 'Could not import lyrics file');
+      }
+    }
   }
 
   Future<void> _fetchLyrics() async {
@@ -467,6 +635,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
       artistName: widget.metadata.artist ?? '',
       albumName: widget.metadata.album,
       duration: duration,
+      filePath: widget.metadata.id,
     );
 
     if (mounted) {
@@ -504,13 +673,32 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
       );
     } else if (_lyricsResult == null || (_lyricsResult!.syncedLyrics.isEmpty && _lyricsResult!.plainLyrics.isEmpty)) {
       lyricsWidget = Center(
-        child: Text(
-          'Lyrics not available',
-          style: TextStyle(
-            color: cs.onSurface.withOpacity(0.7),
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Lyrics not available',
+              style: TextStyle(
+                color: cs.onSurface.withOpacity(0.7),
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (!_isRadioPlayback) ...[
+              const SizedBox(height: 18),
+              SizedBox(
+                width: 196,
+                child: SquishyActionButton(
+                  height: 46,
+                  backgroundColor: cs.primaryContainer,
+                  foregroundColor: cs.onPrimaryContainer,
+                  icon: const Icon(Icons.upload_file_rounded, size: 19),
+                  label: const Text('Import lyrics file'),
+                  onTap: _importCustomLyrics,
+                ),
+              ),
+            ],
+          ],
         ),
       );
     } else {
@@ -687,6 +875,16 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
           widget.metadata,
           hasSynced: hasSynced,
           isSyncedActive: isSyncedActive,
+          onRemoveCustom: (_lyricsResult?.isCustom == true)
+              ? () async {
+                  await LyricsService.removeCustomLyricsFile(
+                    widget.metadata.id,
+                  );
+                  if (mounted) {
+                    VoxelToast.show(context, 'Custom lyrics removed');
+                  }
+                }
+              : null,
           onToggleSync: () {
             if (_isLoading) return;
             if (_showSynced) {

@@ -44,6 +44,7 @@ class SettingsModel extends ChangeNotifier {
   static const String _kHapticsOnSliderScrubbingKey = 'haptics_on_slider_scrubbing';
   static const String _kCookiePlayPauseEnabledKey = 'cookie_play_pause_enabled';
   static const String _kHideNavBarPillWhenActiveKey = 'hide_nav_bar_pill_when_active';
+  static const String _kNavBarSwipeEnabledKey = 'nav_bar_swipe_enabled';
   static const String _kDynamicThemeFromSongKey = 'dynamic_theme_from_song';
   static const String _kSourcePathsKey = 'source_paths';
   static const String _kWebdavServersKey = 'webdav_servers';
@@ -78,6 +79,7 @@ class SettingsModel extends ChangeNotifier {
   bool _hapticsOnSliderScrubbing = true;
   bool _cookiePlayPauseEnabled = true;
   bool _hideNavBarPillWhenActive = false;
+  bool _navBarSwipeEnabled = false;
   bool _dynamicThemeFromSong = false;
   List<String> _sourcePaths = List.from(defaultSourcePaths);
   List<WebdavServerConfig> _webdavServers = [];
@@ -102,6 +104,7 @@ class SettingsModel extends ChangeNotifier {
   bool get hapticsOnSliderScrubbing => _hapticsOnSliderScrubbing;
   bool get cookiePlayPauseEnabled => _cookiePlayPauseEnabled;
   bool get hideNavBarPillWhenActive => _hideNavBarPillWhenActive;
+  bool get navBarSwipeEnabled => _navBarSwipeEnabled;
   bool get dynamicThemeFromSong => _dynamicThemeFromSong;
   List<String> get sourcePaths => List.unmodifiable(_sourcePaths);
   List<WebdavServerConfig> get webdavServers => List.unmodifiable(_webdavServers);
@@ -131,6 +134,7 @@ class SettingsModel extends ChangeNotifier {
     _hapticsOnSliderScrubbing = prefs.getBool(_kHapticsOnSliderScrubbingKey) ?? true;
     _cookiePlayPauseEnabled = prefs.getBool(_kCookiePlayPauseEnabledKey) ?? true;
     _hideNavBarPillWhenActive = prefs.getBool(_kHideNavBarPillWhenActiveKey) ?? false;
+    _navBarSwipeEnabled = prefs.getBool(_kNavBarSwipeEnabledKey) ?? false;
     _dynamicThemeFromSong = prefs.getBool(_kDynamicThemeFromSongKey) ?? false;
     _debugTracerEnabled = prefs.getBool(_kDebugTracerEnabledKey) ?? false;
     DebugTracer.instance.setEnabled(_debugTracerEnabled);
@@ -260,6 +264,12 @@ class SettingsModel extends ChangeNotifier {
   void setHideNavBarPillWhenActive(bool value) {
     _hideNavBarPillWhenActive = value;
     _saveBool(_kHideNavBarPillWhenActiveKey, value);
+    notifyListeners();
+  }
+
+  void setNavBarSwipeEnabled(bool value) {
+    _navBarSwipeEnabled = value;
+    _saveBool(_kNavBarSwipeEnabledKey, value);
     notifyListeners();
   }
 

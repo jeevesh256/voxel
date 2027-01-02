@@ -518,6 +518,19 @@ class ExperimentalSettingsPage extends StatelessWidget {
               );
             },
           ),
+          Builder(
+            builder: (context) {
+              final settings = Provider.of<SettingsModel>(context);
+              return SwitchListTile(
+                title: const Text('Swipe on Nav Bar'),
+                subtitle: const Text(
+                  'Drag across bottom bar tabs to switch pages',
+                ),
+                value: settings.navBarSwipeEnabled,
+                onChanged: (val) => settings.setNavBarSwipeEnabled(val),
+              );
+            },
+          ),
         ],
       ),
     );

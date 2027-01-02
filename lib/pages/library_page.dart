@@ -1448,10 +1448,28 @@ class LibraryPageState extends State<LibraryPage>
       );
     }
 
-    return ListView.builder(
+    return ListView.separated(
       padding: EdgeInsets.only(top: 10, bottom: bottomPad),
-      itemExtent: 80.0,
       itemCount: displayedArtists.length,
+      separatorBuilder: (context, index) {
+        final curFollowed =
+            followedKeys.contains(displayedArtists[index].toLowerCase());
+        final nextFollowed =
+            followedKeys.contains(displayedArtists[index + 1].toLowerCase());
+        if (curFollowed && !nextFollowed) {
+          return Divider(
+            height: 20,
+            thickness: 0.75,
+            indent: 16,
+            endIndent: 16,
+            color: Theme.of(context)
+                .colorScheme
+                .outlineVariant
+                .withValues(alpha: 0.45),
+          );
+        }
+        return const SizedBox.shrink();
+      },
       itemBuilder: (context, index) {
         final artist = displayedArtists[index];
         final songs = artistMap[artist]!;
@@ -1459,52 +1477,55 @@ class LibraryPageState extends State<LibraryPage>
         final albumArt = cachedArtistImage ?? artistAlbumArt[artist];
 
         return RepaintBoundary(
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: () => pushMaterialPage(
-                context,
-                ArtistPage(
-                  artistName: artist,
-                  songs: songs,
-                  artistArtwork: albumArt,
+          child: SizedBox(
+            height: 80.0,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => pushMaterialPage(
+                  context,
+                  ArtistPage(
+                    artistName: artist,
+                    songs: songs,
+                    artistArtwork: albumArt,
+                  ),
                 ),
-              ),
-              splashColor: Colors.white.withOpacity(0.04),
-              highlightColor: Colors.white.withOpacity(0.03),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Row(
-                  children: [
-                    _buildArtistAvatar(albumArt, artist),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            artist,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 16,
+                splashColor: Colors.white.withOpacity(0.04),
+                highlightColor: Colors.white.withOpacity(0.03),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: Row(
+                    children: [
+                      _buildArtistAvatar(albumArt, artist),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              artist,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 16,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${songs.length} ${songs.length == 1 ? 'song' : 'songs'}',
-                            style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                                fontSize: 13),
-                          ),
-                        ],
+                            const SizedBox(height: 4),
+                            Text(
+                              '${songs.length} ${songs.length == 1 ? 'song' : 'songs'}',
+                              style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                  fontSize: 13),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
